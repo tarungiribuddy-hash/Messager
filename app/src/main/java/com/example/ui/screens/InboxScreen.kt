@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,20 +39,28 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -76,6 +86,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +116,7 @@ fun InboxScreen(
     uiState: MessagesUiState,
     selectedThreadKeyForSplit: String?,
     onRequestSmsPermission: () -> Unit,
+    onRequestDefaultSmsApp: () -> Unit = {},
     onEnableSamplePreview: () -> Unit,
     onExitSamplePreview: () -> Unit,
     onSelectCategory: (MessageCategory) -> Unit,
@@ -114,6 +128,14 @@ fun InboxScreen(
     onCopyOtp: (String) -> Unit,
     onCleanupExpiredOtps: () -> Unit,
     onRefreshInbox: () -> Unit,
+    onToggleThreadSelection: (String) -> Unit,
+    onSelectAllVisible: () -> Unit,
+    onClearSelection: () -> Unit,
+    onPinSelected: () -> Unit,
+    onToggleReadSelected: () -> Unit,
+    onArchiveSelected: () -> Unit,
+    onMoveSelectedCategory: (MessageCategory) -> Unit,
+    onDeleteSelected: () -> Unit,
     onPinToggle: (String) -> Unit,
     onReadToggle: (SmsThread) -> Unit,
     onArchiveToggle: (SmsThread) -> Unit,
@@ -123,13 +145,25 @@ fun InboxScreen(
 ) {
     var sheetThread by remember { mutableStateOf<SmsThread?>(null) }
     var moveCategoryThread by remember { mutableStateOf<SmsThread?>(null) }
+    var showBulkMoveSheet by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var dismissDefaultBanner by remember { mutableStateOf(false) }
+
+    val haptics = LocalHapticFeedback.current
+    val inSelectionMode = uiState.multiSelectedKeys.isNotEmpty()
+    val selectedThreads = remember(uiState.multiSelectedKeys, uiState.activeThreads, uiState.archivedThreads) {
+        (uiState.activeThreads + uiState.archivedThreads).filter { it.threadKey in uiState.multiSelectedKeys }
+    }
+
+    if (inSelectionMode) {
+        BackHandler(onBack = onClearSelection)
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            if (!uiState.showingArchived) {
+            if (!uiState.showingArchived && !inSelectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = onOpenCompose,
                     icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
@@ -140,6 +174,23 @@ fun InboxScreen(
                     modifier = Modifier.testTag("start_chat_fab")
                 )
             }
+        },
+        bottomBar = {
+            AnimatedVisibility(
+                visible = inSelectionMode,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                SelectionBottomActionBar(
+                    selectedThreads = selectedThreads,
+                    showingArchived = uiState.showingArchived,
+                    onMoveCategory = { showBulkMoveSheet = true },
+                    onPinToggle = onPinSelected,
+                    onReadToggle = onToggleReadSelected,
+                    onArchiveToggle = onArchiveSelected,
+                    onDelete = onDeleteSelected
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -147,22 +198,52 @@ fun InboxScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Top Search Bar or Archived Header
-            if (uiState.showingArchived) {
-                ArchivedTopBar(
-                    onBack = { onToggleArchiveView(false) },
-                    onOpenSettings = onOpenSettings
-                )
-            } else {
-                SearchPillBar(
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    archivedCount = uiState.archivedThreads.size,
-                    menuExpanded = menuExpanded,
-                    onMenuExpandedChange = { menuExpanded = it },
-                    onOpenSettings = onOpenSettings,
-                    onOpenArchived = { onToggleArchiveView(true) },
-                    onRefresh = onRefreshInbox
+            // Top Selection Bar, Archived Header, or Search Pill Bar
+            when {
+                inSelectionMode -> {
+                    val singleOtp = selectedThreads.singleOrNull()?.latestOtp
+                    SelectionTopBar(
+                        selectedCount = uiState.multiSelectedKeys.size,
+                        allVisibleSelected = uiState.visibleThreads.isNotEmpty() &&
+                            uiState.visibleThreads.all { it.threadKey in uiState.multiSelectedKeys },
+                        singleOtp = singleOtp,
+                        onClearSelection = onClearSelection,
+                        onSelectAll = onSelectAllVisible,
+                        onCopyOtp = onCopyOtp
+                    )
+                }
+                uiState.showingArchived -> {
+                    ArchivedTopBar(
+                        onBack = { onToggleArchiveView(false) },
+                        onOpenSettings = onOpenSettings
+                    )
+                }
+                else -> {
+                    SearchPillBar(
+                        query = uiState.searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        archivedCount = uiState.archivedThreads.size,
+                        menuExpanded = menuExpanded,
+                        onMenuExpandedChange = { menuExpanded = it },
+                        onOpenSettings = onOpenSettings,
+                        onOpenArchived = { onToggleArchiveView(true) },
+                        onRefresh = onRefreshInbox
+                    )
+                }
+            }
+
+            // Default SMS app quick-switch strip when not yet default handler
+            AnimatedVisibility(
+                visible = uiState.dataSourceMode == DataSourceMode.DEVICE_SMS &&
+                    !uiState.isDefaultSmsApp &&
+                    !uiState.showingArchived &&
+                    !dismissDefaultBanner,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                DefaultSmsPromptBanner(
+                    onSetDefault = onRequestDefaultSmsApp,
+                    onDismiss = { dismissDefaultBanner = true }
                 )
             }
 
@@ -267,17 +348,29 @@ fun InboxScreen(
                                 items = uiState.visibleThreads,
                                 key = { it.threadKey }
                             ) { thread ->
+                                val isChecked = thread.threadKey in uiState.multiSelectedKeys
                                 ConversationRow(
                                     thread = thread,
                                     isSelected = thread.threadKey == selectedThreadKeyForSplit,
+                                    isMultiSelectionMode = inSelectionMode,
+                                    isChecked = isChecked,
                                     showCategoryTag = uiState.settings.viewByCategory &&
                                         uiState.settings.showCategoryTagsInAll &&
                                         category == MessageCategory.ALL &&
                                         !archived,
                                     showOtpCopyChip = uiState.settings.showOtpCopyChips,
                                     showTransactionPill = uiState.settings.showTransactionPills,
-                                    onClick = { onOpenThread(thread) },
-                                    onLongClick = { sheetThread = thread },
+                                    onClick = {
+                                        if (inSelectionMode) {
+                                            onToggleThreadSelection(thread.threadKey)
+                                        } else {
+                                            onOpenThread(thread)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleThreadSelection(thread.threadKey)
+                                    },
                                     onCopyOtp = onCopyOtp
                                 )
                             }
@@ -306,6 +399,19 @@ fun InboxScreen(
             currentCategory = thread.category,
             onSelect = { newCat -> onMoveCategory(thread.threadKey, newCat) },
             onDismiss = { moveCategoryThread = null }
+        )
+    }
+
+    if (showBulkMoveSheet && selectedThreads.isNotEmpty()) {
+        val sharedCategory = selectedThreads.map { it.category }.distinct().singleOrNull()
+            ?: MessageCategory.PERSONAL
+        MoveCategorySheet(
+            currentCategory = sharedCategory,
+            onSelect = { newCat ->
+                onMoveSelectedCategory(newCat)
+                showBulkMoveSheet = false
+            },
+            onDismiss = { showBulkMoveSheet = false }
         )
     }
 }
@@ -462,6 +568,183 @@ private fun SearchPillBar(
 }
 
 @Composable
+private fun SelectionTopBar(
+    selectedCount: Int,
+    allVisibleSelected: Boolean,
+    singleOtp: String?,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onCopyOtp: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(32.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        tonalElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier.testTag("selection_close_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Clear selection",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "$selectedCount selected",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("selection_count_text")
+            )
+            if (singleOtp != null) {
+                IconButton(
+                    onClick = { onCopyOtp(singleOtp) },
+                    modifier = Modifier.testTag("selection_copy_otp_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy OTP",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            IconButton(
+                onClick = onSelectAll,
+                modifier = Modifier.testTag("selection_select_all_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SelectAll,
+                    contentDescription = if (allVisibleSelected) "Deselect all" else "Select all",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionBottomActionBar(
+    selectedThreads: List<SmsThread>,
+    showingArchived: Boolean,
+    onMoveCategory: () -> Unit,
+    onPinToggle: () -> Unit,
+    onReadToggle: () -> Unit,
+    onArchiveToggle: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val anyUnpinned = selectedThreads.any { !it.isPinned }
+    val anyUnread = selectedThreads.any { it.isUnread }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 6.dp,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("selection_bottom_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SelectionActionItem(
+                icon = Icons.Rounded.DriveFileMove,
+                label = "Category",
+                tint = MaterialTheme.colorScheme.primary,
+                testTag = "bulk_move_category_button",
+                onClick = onMoveCategory,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                icon = Icons.Rounded.PushPin,
+                label = if (anyUnpinned) "Pin" else "Unpin",
+                tint = MaterialTheme.colorScheme.onSurface,
+                testTag = "bulk_pin_button",
+                onClick = onPinToggle,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                icon = if (anyUnread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
+                label = if (anyUnread) "Read" else "Unread",
+                tint = MaterialTheme.colorScheme.onSurface,
+                testTag = "bulk_read_button",
+                onClick = onReadToggle,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                icon = if (showingArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                label = if (showingArchived) "Inbox" else "Archive",
+                tint = MaterialTheme.colorScheme.onSurface,
+                testTag = "bulk_archive_button",
+                onClick = onArchiveToggle,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "Delete",
+                tint = MaterialTheme.colorScheme.error,
+                testTag = "bulk_delete_button",
+                onClick = onDelete,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionItem(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun ArchivedTopBar(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit
@@ -538,6 +821,71 @@ private fun SampleModeBanner(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = stringResource(R.string.exit_preview),
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DefaultSmsPromptBanner(
+    onSetDefault: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Sms,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.set_default_sms_title),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.set_default_sms_subtitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onSetDefault,
+                modifier = Modifier.testTag("set_default_sms_banner_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.set_default_button),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dismiss_default_sms_banner_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -637,6 +985,8 @@ private fun CategoryFilterRow(
 private fun ConversationRow(
     thread: SmsThread,
     isSelected: Boolean,
+    isMultiSelectionMode: Boolean,
+    isChecked: Boolean,
     showCategoryTag: Boolean,
     showOtpCopyChip: Boolean,
     showTransactionPill: Boolean,
@@ -646,17 +996,29 @@ private fun ConversationRow(
 ) {
     val categoryColors = thread.category.colors()
     val palette = LocalCategoryPalette.current
-    val rowBg = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-    } else {
-        Color.Transparent
+    val rowBg = when {
+        isChecked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
+        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        else -> Color.Transparent
     }
+    val rowShape = RoundedCornerShape(18.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (isChecked) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        shape = rowShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(rowShape)
             .background(rowBg)
             .combinedClickable(
                 onClick = onClick,
@@ -666,15 +1028,34 @@ private fun ConversationRow(
             .testTag("thread_row_${thread.threadKey}"),
         verticalAlignment = Alignment.Top
     ) {
-        // Avatar
+        // Avatar / Selection Checkmark
+        val avatarShape = if (isChecked || thread.isPhoneNumber) CircleShape else RoundedCornerShape(16.dp)
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(if (thread.isPhoneNumber) CircleShape else RoundedCornerShape(16.dp))
-                .background(categoryColors.background),
+                .clip(avatarShape)
+                .background(if (isChecked) MaterialTheme.colorScheme.primary else categoryColors.background)
+                .then(
+                    if (isMultiSelectionMode && !isChecked) {
+                        Modifier.border(
+                            width = 1.5.dp,
+                            color = MaterialTheme.colorScheme.outline,
+                            shape = avatarShape
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
-            if (thread.category == MessageCategory.PERSONAL && thread.isPhoneNumber) {
+            if (isChecked) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
+            } else if (thread.category == MessageCategory.PERSONAL && thread.isPhoneNumber) {
                 Text(
                     text = initialsFor(thread.displayName),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),

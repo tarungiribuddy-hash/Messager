@@ -11,6 +11,7 @@ import com.example.data.model.OrganizationSettings
 import com.example.data.model.SmsThread
 import com.example.data.model.TransactionDirection
 import com.example.data.repository.MessagesRepository
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -44,8 +46,10 @@ data class MessagesUiState(
     val expiredOtpKeys: List<String> = emptyList(),
     val transactionSummary: TransactionSummary? = null,
     val selectedThreadKey: String? = null,
+    val multiSelectedKeys: Set<String> = emptySet(),
     val contactSuggestions: List<ContactSuggestion> = emptyList(),
-    val isRefreshing: Boolean = false
+    val isRefreshing: Boolean = false,
+    val isDefaultSmsApp: Boolean = false
 )
 
 class MessagesViewModel(
@@ -56,6 +60,7 @@ class MessagesViewModel(
     private val showingArchivedFlow = MutableStateFlow(false)
     private val searchQueryFlow = MutableStateFlow("")
     private val selectedThreadKeyFlow = MutableStateFlow<String?>(null)
+    private val multiSelectedKeysFlow = MutableStateFlow<Set<String>>(emptySet())
     private val contactSuggestionsFlow = MutableStateFlow<List<ContactSuggestion>>(emptyList())
     private val isRefreshingFlow = MutableStateFlow(false)
 
@@ -72,8 +77,10 @@ class MessagesViewModel(
         showingArchivedFlow,
         searchQueryFlow,
         selectedThreadKeyFlow,
+        multiSelectedKeysFlow,
         contactSuggestionsFlow,
-        isRefreshingFlow
+        isRefreshingFlow,
+        repository.isDefaultSmsApp
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val mode = values[0] as DataSourceMode
@@ -85,8 +92,11 @@ class MessagesViewModel(
         val query = values[5] as String
         val selectedKey = values[6] as String?
         @Suppress("UNCHECKED_CAST")
-        val contacts = values[7] as List<ContactSuggestion>
-        val refreshing = values[8] as Boolean
+        val rawMultiSelected = values[7] as Set<String>
+        @Suppress("UNCHECKED_CAST")
+        val contacts = values[8] as List<ContactSuggestion>
+        val refreshing = values[9] as Boolean
+        val isDefaultSms = values[10] as Boolean
 
         val effectiveCategory = if (settings.viewByCategory) rawSelectedCategory else MessageCategory.ALL
         val activeThreads = allThreads.filter { !it.isArchived }
@@ -119,6 +129,9 @@ class MessagesViewModel(
             }
         }
 
+        val existingKeys = allThreads.map { it.threadKey }.toSet()
+        val multiSelected = rawMultiSelected.intersect(existingKeys)
+
         val expiredOtpKeys = activeThreads
             .filter { it.category == MessageCategory.OTPS && it.isOtpExpired }
             .map { it.threadKey }
@@ -150,14 +163,30 @@ class MessagesViewModel(
             expiredOtpKeys = expiredOtpKeys,
             transactionSummary = txnSummary,
             selectedThreadKey = selectedKey,
+            multiSelectedKeys = multiSelected,
             contactSuggestions = contacts,
-            isRefreshing = refreshing
+            isRefreshing = refreshing,
+            isDefaultSmsApp = isDefaultSms
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = MessagesUiState()
     )
+
+    @OptIn(FlowPreview::class)
+    private fun startSmsObserver() {
+        viewModelScope.launch {
+            repository.observeDeviceSmsChanges()
+                .debounce(350L)
+                .collect {
+                    val settings = repository.settingsFlow.first()
+                    if (repository.hasReadSmsPermission() && !settings.samplePreviewActive) {
+                        repository.refreshSource()
+                    }
+                }
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -172,6 +201,7 @@ class MessagesViewModel(
             }
             repository.refreshSource()
         }
+        startSmsObserver()
     }
 
     fun getThreadByKey(threadKey: String?): SmsThread? {
@@ -179,6 +209,10 @@ class MessagesViewModel(
         val state = uiState.value
         return state.activeThreads.firstOrNull { it.threadKey == threadKey }
             ?: state.archivedThreads.firstOrNull { it.threadKey == threadKey }
+    }
+
+    fun refreshDefaultSmsStatus() {
+        repository.refreshDefaultSmsStatus()
     }
 
     fun refreshInbox(showToast: Boolean = false) {
@@ -211,6 +245,7 @@ class MessagesViewModel(
     fun exitSamplePreview() {
         viewModelScope.launch {
             selectedThreadKeyFlow.value = null
+            multiSelectedKeysFlow.value = emptySet()
             repository.exitSamplePreview()
         }
     }
@@ -221,10 +256,95 @@ class MessagesViewModel(
 
     fun setShowingArchived(archived: Boolean) {
         showingArchivedFlow.value = archived
+        multiSelectedKeysFlow.value = emptySet()
     }
 
     fun updateSearchQuery(query: String) {
         searchQueryFlow.value = query
+    }
+
+    fun toggleThreadSelection(threadKey: String) {
+        multiSelectedKeysFlow.value = multiSelectedKeysFlow.value.let { current ->
+            if (threadKey in current) current - threadKey else current + threadKey
+        }
+    }
+
+    fun selectAllVisibleThreads() {
+        val visibleKeys = uiState.value.visibleThreads.map { it.threadKey }.toSet()
+        if (visibleKeys.isEmpty()) return
+        val current = multiSelectedKeysFlow.value
+        multiSelectedKeysFlow.value = if (visibleKeys.all { it in current }) {
+            emptySet()
+        } else {
+            current + visibleKeys
+        }
+    }
+
+    fun clearThreadSelection() {
+        multiSelectedKeysFlow.value = emptySet()
+    }
+
+    private fun selectedThreadsList(): List<SmsThread> {
+        val keys = uiState.value.multiSelectedKeys
+        if (keys.isEmpty()) return emptyList()
+        return (uiState.value.activeThreads + uiState.value.archivedThreads)
+            .filter { it.threadKey in keys }
+    }
+
+    fun moveSelectedToCategory(category: MessageCategory) {
+        val keys = uiState.value.multiSelectedKeys
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            repository.setCustomCategoryBulk(keys, category)
+            multiSelectedKeysFlow.value = emptySet()
+            emitEvent("Moved ${keys.size} conversation${if (keys.size == 1) "" else "s"} to ${category.displayName}")
+        }
+    }
+
+    fun togglePinSelected() {
+        val threads = selectedThreadsList()
+        if (threads.isEmpty()) return
+        val shouldPin = threads.any { !it.isPinned }
+        viewModelScope.launch {
+            repository.setPinnedBulk(threads.map { it.threadKey }.toSet(), shouldPin)
+            multiSelectedKeysFlow.value = emptySet()
+            emitEvent(if (shouldPin) "Pinned ${threads.size}" else "Unpinned ${threads.size}")
+        }
+    }
+
+    fun toggleReadSelected() {
+        val threads = selectedThreadsList()
+        if (threads.isEmpty()) return
+        val markAsRead = threads.any { it.isUnread }
+        viewModelScope.launch {
+            repository.setReadStateBulk(threads, markAsRead)
+            multiSelectedKeysFlow.value = emptySet()
+            emitEvent(if (markAsRead) "Marked ${threads.size} as read" else "Marked ${threads.size} as unread")
+        }
+    }
+
+    fun toggleArchiveSelected() {
+        val threads = selectedThreadsList()
+        if (threads.isEmpty()) return
+        val archiveTarget = !uiState.value.showingArchived
+        viewModelScope.launch {
+            repository.setArchivedBulk(threads.map { it.threadKey }.toSet(), archiveTarget)
+            multiSelectedKeysFlow.value = emptySet()
+            emitEvent(if (archiveTarget) "Archived ${threads.size}" else "Moved ${threads.size} to inbox")
+        }
+    }
+
+    fun deleteSelected() {
+        val keys = uiState.value.multiSelectedKeys
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            repository.hideThreadsBulk(keys)
+            if (selectedThreadKeyFlow.value in keys) {
+                selectedThreadKeyFlow.value = null
+            }
+            multiSelectedKeysFlow.value = emptySet()
+            emitEvent("Deleted ${keys.size} conversation${if (keys.size == 1) "" else "s"}")
+        }
     }
 
     fun selectThread(threadKey: String?) {
@@ -232,7 +352,11 @@ class MessagesViewModel(
         if (threadKey != null) {
             viewModelScope.launch {
                 val thread = getThreadByKey(threadKey)
-                repository.markThreadRead(threadKey, thread?.lastTimestampMillis ?: System.currentTimeMillis())
+                repository.markThreadRead(
+                    threadKey = threadKey,
+                    timestamp = thread?.lastTimestampMillis ?: System.currentTimeMillis(),
+                    address = thread?.address
+                )
             }
         }
     }

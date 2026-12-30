@@ -1,40 +1,53 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +66,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +93,7 @@ fun ConversationScreen(
     onBack: () -> Unit,
     onSendMessage: (String, String) -> Unit,
     onCopyOtp: (String) -> Unit,
+    onCopyText: (String) -> Unit = onCopyOtp,
     onCall: (String) -> Unit,
     onPinToggle: () -> Unit,
     onReadToggle: () -> Unit,
@@ -86,14 +102,19 @@ fun ConversationScreen(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (showBackButton) {
-        BackHandler(onBack = onBack)
-    }
-
     var draft by rememberSaveable(thread.threadKey) { mutableStateOf("") }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showActionsSheet by remember { mutableStateOf(false) }
+    var selectedMessageIds by remember(thread.threadKey) { mutableStateOf<Set<String>>(emptySet()) }
     val listState = rememberLazyListState()
+    val haptics = LocalHapticFeedback.current
+    val inMessageSelection = selectedMessageIds.isNotEmpty()
+
+    if (inMessageSelection) {
+        BackHandler { selectedMessageIds = emptySet() }
+    } else if (showBackButton) {
+        BackHandler(onBack = onBack)
+    }
 
     LaunchedEffect(thread.messages.size) {
         if (thread.messages.isNotEmpty()) {
@@ -104,129 +125,221 @@ fun ConversationScreen(
     val categoryColors = thread.category.colors()
 
     Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
+        modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 1.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (inMessageSelection) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    tonalElevation = 2.dp
                 ) {
-                    if (showBackButton) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("conversation_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back)
-                            )
-                        }
-                    } else {
-                        Spacer(Modifier.width(12.dp))
-                    }
-
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(if (thread.isPhoneNumber) CircleShape else RoundedCornerShape(13.dp))
-                            .background(categoryColors.background),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .statusBarsPadding()
                     ) {
-                        if (thread.category == MessageCategory.PERSONAL && thread.isPhoneNumber) {
-                            Text(
-                                text = initialsFor(thread.displayName),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = categoryColors.foreground
-                            )
-                        } else {
-                            Icon(
-                                imageVector = thread.category.icon(true),
-                                contentDescription = null,
-                                tint = categoryColors.foreground,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = thread.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp)
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = categoryColors.background,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { showMoveSheet = true }
-                                    .testTag("conversation_category_badge")
+                            IconButton(
+                                onClick = { selectedMessageIds = emptySet() },
+                                modifier = Modifier.testTag("bubble_selection_close")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Text(
-                                        text = thread.category.displayName,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = categoryColors.foreground
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.DriveFileMove,
-                                        contentDescription = "Change category",
-                                        tint = categoryColors.foreground,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear selection",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             }
-                            if (thread.displayName != thread.address) {
-                                Text(
-                                    text = thread.address,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Text(
+                                text = "${selectedMessageIds.size} selected",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp)
+                            )
+                            IconButton(
+                                onClick = {
+                                    val allIds = thread.messages.map { it.id }.toSet()
+                                    selectedMessageIds = if (selectedMessageIds.size == allIds.size) emptySet() else allIds
+                                },
+                                modifier = Modifier.testTag("bubble_selection_select_all")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SelectAll,
+                                    contentDescription = "Select all messages",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val combined = thread.messages
+                                        .filter { it.id in selectedMessageIds }
+                                        .joinToString("\n\n") { it.body }
+                                    if (combined.isNotEmpty()) {
+                                        onCopyText(combined)
+                                    }
+                                    selectedMessageIds = emptySet()
+                                },
+                                modifier = Modifier.testTag("bubble_selection_copy")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy selected messages",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                         }
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        )
                     }
-
-                    if (thread.isPhoneNumber) {
-                        IconButton(
-                            onClick = { onCall(thread.address) },
-                            modifier = Modifier.testTag("call_sender_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Call,
-                                contentDescription = stringResource(R.string.call),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { showActionsSheet = true },
-                        modifier = Modifier.testTag("conversation_more_button")
+                }
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 1.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.more_options),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp)
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (showBackButton) {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag("conversation_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = stringResource(R.string.back)
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.width(12.dp))
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(if (thread.isPhoneNumber) CircleShape else RoundedCornerShape(14.dp))
+                                    .background(categoryColors.background),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (thread.category == MessageCategory.PERSONAL && thread.isPhoneNumber) {
+                                    Text(
+                                        text = initialsFor(thread.displayName),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = categoryColors.foreground
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = thread.category.icon(true),
+                                        contentDescription = null,
+                                        tint = categoryColors.foreground,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = thread.displayName,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showMoveSheet = true }
+                                            .testTag("conversation_category_badge"),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = categoryColors.background
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = thread.category.displayName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = categoryColors.foreground
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DriveFileMove,
+                                                    contentDescription = "Change category",
+                                                    tint = categoryColors.foreground,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (thread.displayName != thread.address) {
+                                        Text(
+                                            text = thread.address,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (thread.isPhoneNumber) {
+                                IconButton(
+                                    onClick = { onCall(thread.address) },
+                                    modifier = Modifier.testTag("call_sender_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = stringResource(R.string.call),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showActionsSheet = true },
+                                modifier = Modifier.testTag("conversation_more_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(R.string.more_options),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                         )
                     }
                 }
@@ -355,6 +468,24 @@ fun ConversationScreen(
                     }
                     MessageBubble(
                         message = message,
+                        isSelected = message.id in selectedMessageIds,
+                        onClick = {
+                            if (inMessageSelection) {
+                                selectedMessageIds = if (message.id in selectedMessageIds) {
+                                    selectedMessageIds - message.id
+                                } else {
+                                    selectedMessageIds + message.id
+                                }
+                            }
+                        },
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            selectedMessageIds = if (message.id in selectedMessageIds) {
+                                selectedMessageIds - message.id
+                            } else {
+                                selectedMessageIds + message.id
+                            }
+                        },
                         onCopyOtp = onCopyOtp
                     )
                 }
@@ -390,21 +521,26 @@ fun ConversationScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: SmsMessageItem,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onCopyOtp: (String) -> Unit
 ) {
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
-    val bubbleColor = if (message.isOutgoing) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
+    val bubbleColor = when {
+        isSelected && message.isOutgoing -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        isSelected -> MaterialTheme.colorScheme.primaryContainer
+        message.isOutgoing -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainer
     }
-    val textColor = if (message.isOutgoing) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onSurface
+    val textColor = when {
+        isSelected && !message.isOutgoing -> MaterialTheme.colorScheme.onPrimaryContainer
+        message.isOutgoing -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSurface
     }
     val shape = if (message.isOutgoing) {
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
@@ -419,10 +555,36 @@ private fun MessageBubble(
         Surface(
             color = bubbleColor,
             shape = shape,
-            modifier = Modifier.widthIn(max = 310.dp)
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .then(
+                    if (isSelected) {
+                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(shape)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                SelectionContainer {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Selected message",
+                            tint = textColor,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                        )
+                    }
                     Text(
                         text = message.body,
                         style = MaterialTheme.typography.bodyLarge,
@@ -435,6 +597,7 @@ private fun MessageBubble(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onCopyOtp(message.extractedOtp) }
@@ -484,13 +647,22 @@ private fun MessageComposerBar(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 2.dp
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
         ) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             Surface(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(26.dp),
@@ -542,6 +714,7 @@ private fun MessageComposerBar(
                     )
                 }
             }
+        }
         }
     }
 }

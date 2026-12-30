@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +89,7 @@ fun SettingsScreen(
     onToggleUnreadBadges: (Boolean) -> Unit,
     onToggleCategoryTagsInAll: (Boolean) -> Unit,
     onRequestSmsPermission: () -> Unit,
+    onRequestDefaultSmsApp: () -> Unit = {},
     onEnableSamplePreview: () -> Unit,
     onExitSamplePreview: () -> Unit,
     onRefreshInbox: () -> Unit,
@@ -103,26 +106,42 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 1.dp
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("settings_back_button")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.back)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("settings_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.back)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.settings_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
                 }
-                Text(
-                    text = stringResource(R.string.settings_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
             }
         }
     ) { innerPadding ->
@@ -305,8 +324,24 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
+                        ClickableSettingRow(
+                            icon = if (uiState.isDefaultSmsApp) Icons.Rounded.CheckCircle else Icons.Rounded.Sms,
+                            title = if (uiState.isDefaultSmsApp) {
+                                stringResource(R.string.default_sms_active_title)
+                            } else {
+                                stringResource(R.string.set_default_sms_title)
+                            },
+                            subtitle = if (uiState.isDefaultSmsApp) {
+                                stringResource(R.string.default_sms_active_subtitle)
+                            } else {
+                                stringResource(R.string.set_default_sms_subtitle)
+                            },
+                            testTag = "setting_default_sms_app",
+                            onClick = onRequestDefaultSmsApp
+                        )
+                        SettingsDivider()
                         val statusTitle = when (uiState.dataSourceMode) {
-                            DataSourceMode.DEVICE_SMS -> "Connected to phone SMS"
+                            DataSourceMode.DEVICE_SMS -> "Connected to phone SMS & MMS"
                             DataSourceMode.SAMPLE_PREVIEW -> "Sample preview mode active"
                             DataSourceMode.PERMISSION_REQUIRED -> "SMS permission needed"
                         }
@@ -363,6 +398,43 @@ fun SettingsScreen(
                             subtitle = "Revert manually moved senders back to auto-categorization",
                             testTag = "setting_reset_rules",
                             onClick = onResetCategoryRules
+                        )
+                    }
+                }
+            }
+
+            // RCS & Google Messages Compatibility Note
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sms,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.rcs_info_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.rcs_info_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

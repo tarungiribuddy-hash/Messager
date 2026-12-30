@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 class MessagesRepository(
@@ -24,12 +26,21 @@ class MessagesRepository(
     private val threadMetaDao: ThreadMetaDao,
     private val settingsDataStore: SettingsDataStore
 ) {
+    private val metaMutex = Mutex()
     private val rawMessagesFlow = MutableStateFlow<List<SmsMessageItem>>(emptyList())
     private val contactNamesFlow = MutableStateFlow<Map<String, String>>(emptyMap())
     private val dataSourceModeFlow = MutableStateFlow(DataSourceMode.PERMISSION_REQUIRED)
+    private val isDefaultSmsAppFlow = MutableStateFlow(deviceSmsDataSource.isDefaultSmsApp())
 
     val settingsFlow: Flow<OrganizationSettings> = settingsDataStore.settingsFlow
     val dataSourceMode: Flow<DataSourceMode> = dataSourceModeFlow
+    val isDefaultSmsApp: Flow<Boolean> = isDefaultSmsAppFlow
+
+    fun observeDeviceSmsChanges(): Flow<Unit> = deviceSmsDataSource.observeSmsChanges()
+
+    fun refreshDefaultSmsStatus() {
+        isDefaultSmsAppFlow.value = deviceSmsDataSource.isDefaultSmsApp()
+    }
 
     val threadsFlow: Flow<List<SmsThread>> = combine(
         rawMessagesFlow,
@@ -46,6 +57,7 @@ class MessagesRepository(
     }
 
     suspend fun refreshSource() {
+        refreshDefaultSmsStatus()
         val settings = settingsDataStore.settingsFlow.first()
         when {
             deviceSmsDataSource.hasReadSmsPermission() && !settings.samplePreviewActive -> {
@@ -110,8 +122,8 @@ class MessagesRepository(
         }
 
     suspend fun sendMessage(address: String, body: String): Boolean {
-        val trimmedBody = body.trim()
-        val trimmedAddr = address.trim()
+        val trimmedBody = SmsCategorizer.sanitizeBody(body)
+        val trimmedAddr = SmsCategorizer.sanitizeAddress(address)
         if (trimmedBody.isEmpty() || trimmedAddr.isEmpty()) return false
 
         val threadKey = SmsCategorizer.normalizeThreadKey(trimmedAddr)
@@ -164,32 +176,70 @@ class MessagesRepository(
         deviceSmsDataSource.openDialer(phoneNumber)
     }
 
-    suspend fun setCustomCategory(threadKey: String, category: MessageCategory) {
+    suspend fun setCustomCategory(threadKey: String, category: MessageCategory) = metaMutex.withLock {
+        if (!category.canBeAssignedManually) return@withLock
         val current = threadMetaDao.getByKey(threadKey) ?: ThreadMetaEntity(threadKey = threadKey)
         threadMetaDao.upsert(current.copy(customCategoryId = category.id))
     }
 
-    suspend fun togglePin(threadKey: String) {
+    suspend fun setCustomCategoryBulk(threadKeys: Set<String>, category: MessageCategory) = metaMutex.withLock {
+        if (!category.canBeAssignedManually || threadKeys.isEmpty()) return@withLock
+        threadKeys.forEach { key ->
+            val current = threadMetaDao.getByKey(key) ?: ThreadMetaEntity(threadKey = key)
+            threadMetaDao.upsert(current.copy(customCategoryId = category.id))
+        }
+    }
+
+    suspend fun togglePin(threadKey: String) = metaMutex.withLock {
         val current = threadMetaDao.getByKey(threadKey) ?: ThreadMetaEntity(threadKey = threadKey)
         threadMetaDao.upsert(current.copy(isPinned = !current.isPinned))
     }
 
-    suspend fun toggleArchive(threadKey: String) {
+    suspend fun setPinnedBulk(threadKeys: Set<String>, pinned: Boolean) = metaMutex.withLock {
+        threadKeys.forEach { key ->
+            val current = threadMetaDao.getByKey(key) ?: ThreadMetaEntity(threadKey = key)
+            threadMetaDao.upsert(current.copy(isPinned = pinned))
+        }
+    }
+
+    suspend fun toggleArchive(threadKey: String) = metaMutex.withLock {
         val current = threadMetaDao.getByKey(threadKey) ?: ThreadMetaEntity(threadKey = threadKey)
         threadMetaDao.upsert(current.copy(isArchived = !current.isArchived))
     }
 
-    suspend fun hideThread(threadKey: String) {
-        val current = threadMetaDao.getByKey(threadKey) ?: ThreadMetaEntity(threadKey = threadKey)
-        threadMetaDao.upsert(current.copy(isHidden = true))
+    suspend fun setArchivedBulk(threadKeys: Set<String>, archived: Boolean) = metaMutex.withLock {
+        threadKeys.forEach { key ->
+            val current = threadMetaDao.getByKey(key) ?: ThreadMetaEntity(threadKey = key)
+            threadMetaDao.upsert(current.copy(isArchived = archived))
+        }
     }
 
-    suspend fun markThreadRead(threadKey: String, timestamp: Long = System.currentTimeMillis()) {
+    suspend fun hideThread(threadKey: String) = metaMutex.withLock {
+        val current = threadMetaDao.getByKey(threadKey) ?: ThreadMetaEntity(threadKey = threadKey)
+        threadMetaDao.upsert(current.copy(isHidden = true, hiddenTimestamp = System.currentTimeMillis()))
+    }
+
+    suspend fun hideThreadsBulk(threadKeys: Set<String>) = metaMutex.withLock {
+        val now = System.currentTimeMillis()
+        threadKeys.forEach { key ->
+            val current = threadMetaDao.getByKey(key) ?: ThreadMetaEntity(threadKey = key)
+            threadMetaDao.upsert(current.copy(isHidden = true, hiddenTimestamp = now))
+        }
+    }
+
+    suspend fun markThreadRead(
+        threadKey: String,
+        timestamp: Long = System.currentTimeMillis(),
+        address: String? = null
+    ) = metaMutex.withLock {
         val current = threadMetaDao.getByKey(threadKey) ?: ThreadMetaEntity(threadKey = threadKey)
         threadMetaDao.upsert(current.copy(markedReadTimestamp = maxOf(current.markedReadTimestamp, timestamp), forcedUnread = false))
+        if (!address.isNullOrBlank()) {
+            deviceSmsDataSource.markAddressReadInProvider(address)
+        }
     }
 
-    suspend fun toggleReadState(thread: SmsThread) {
+    suspend fun toggleReadState(thread: SmsThread) = metaMutex.withLock {
         val current = threadMetaDao.getByKey(thread.threadKey) ?: ThreadMetaEntity(threadKey = thread.threadKey)
         if (thread.isUnread) {
             threadMetaDao.upsert(current.copy(markedReadTimestamp = thread.lastTimestampMillis, forcedUnread = false))
@@ -198,12 +248,28 @@ class MessagesRepository(
         }
     }
 
+    suspend fun setReadStateBulk(threads: List<SmsThread>, markAsRead: Boolean) = metaMutex.withLock {
+        threads.forEach { thread ->
+            val current = threadMetaDao.getByKey(thread.threadKey) ?: ThreadMetaEntity(threadKey = thread.threadKey)
+            if (markAsRead) {
+                threadMetaDao.upsert(
+                    current.copy(
+                        markedReadTimestamp = maxOf(current.markedReadTimestamp, thread.lastTimestampMillis),
+                        forcedUnread = false
+                    )
+                )
+            } else {
+                threadMetaDao.upsert(current.copy(forcedUnread = true))
+            }
+        }
+    }
+
     suspend fun cleanupExpiredOtps(expiredThreadKeys: List<String>): Int {
-        expiredThreadKeys.forEach { key -> hideThread(key) }
+        hideThreadsBulk(expiredThreadKeys.toSet())
         return expiredThreadKeys.size
     }
 
-    suspend fun resetCategoryRules() {
+    suspend fun resetCategoryRules() = metaMutex.withLock {
         threadMetaDao.clearAllCategoryOverrides()
     }
 
@@ -229,9 +295,15 @@ class MessagesRepository(
             .groupBy { it.threadKey }
             .mapNotNull { (threadKey, threadMessages) ->
                 val meta = metaMap[threadKey]
-                if (meta?.isHidden == true) return@mapNotNull null
+                val visibleMessages = when {
+                    meta?.isHidden == true && meta.hiddenTimestamp > 0L ->
+                        threadMessages.filter { it.timestampMillis > meta.hiddenTimestamp }
+                    meta?.isHidden == true -> emptyList()
+                    else -> threadMessages
+                }
+                if (visibleMessages.isEmpty()) return@mapNotNull null
 
-                val sorted = threadMessages.sortedByDescending { it.timestampMillis }
+                val sorted = visibleMessages.sortedByDescending { it.timestampMillis }
                 val latest = sorted.firstOrNull() ?: return@mapNotNull null
 
                 // Determine auto category using latest incoming message first, then overall latest

@@ -85,4 +85,15 @@
     <string name="select_detail_prompt">Select a conversation to read messages</string>
     <string name="text_sms_badge">SMS</string>
     <string name="category_updated">Moved to %1$s</string>
+
+    <!-- Default SMS App & Notifications -->
+    <string name="notification_channel_messages">Incoming messages</string>
+    <string name="notification_channel_messages_desc">Notifications for new SMS and MMS messages</string>
+    <string name="set_default_sms_title">Set as default SMS app</string>
+    <string name="set_default_sms_subtitle">Replace Google Messages for all SMS &amp; MMS texts</string>
+    <string name="default_sms_active_title">Default SMS app is active</string>
+    <string name="default_sms_active_subtitle">Receiving and sending all SMS &amp; MMS directly</string>
+    <string name="set_default_button">Set default</string>
+    <string name="rcs_info_title">About RCS &amp; Google Messages</string>
+    <string name="rcs_info_body">Android keeps Google Messages\' private RCS chat database locked from all third-party apps, so past RCS-only chats cannot be read here.\n\nWhen you set this app as your Default SMS app (or turn off RCS chats in Google Messages), new messages automatically arrive via SMS/MMS and appear here across all categories.</string>
 </resources>

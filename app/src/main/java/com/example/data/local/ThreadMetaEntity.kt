@@ -10,6 +10,7 @@ data class ThreadMetaEntity(
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isHidden: Boolean = false,
+    val hiddenTimestamp: Long = 0L,
     val markedReadTimestamp: Long = 0L,
     val forcedUnread: Boolean = false
 )

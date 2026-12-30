@@ -20,6 +20,6 @@ interface ThreadMetaDao {
     @Query("UPDATE thread_meta SET customCategoryId = NULL")
     suspend fun clearAllCategoryOverrides()
 
-    @Query("UPDATE thread_meta SET isHidden = 0")
+    @Query("UPDATE thread_meta SET isHidden = 0, hiddenTimestamp = 0")
     suspend fun unhideAll()
 }

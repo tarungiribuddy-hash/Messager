@@ -13,27 +13,52 @@ data class CategorizationResult(
 
 object SmsCategorizer {
 
+    const val MAX_SCAN_LENGTH = 2000
+    const val MAX_ADDRESS_LENGTH = 32
+    const val MAX_BODY_LENGTH = 1600
+
     private val OTP_KEYWORDS = listOf(
-        "otp", "one time password", "one-time password", "one-time code",
-        "verification code", "verify your", "security code", "passcode",
-        "login code", "auth code", "authentication code", "2fa",
-        "do not share", "never share", "valid for", "secret code", "reset code"
+        "otp", "one time password", "one-time password", "one time pin",
+        "one-time pin", "one-time code", "one time code",
+        "verification code", "verify your", "verify account", "verify login",
+        "security code", "passcode", "pass code", "login code", "auth code",
+        "authentication code", "2fa", "two-factor", "two factor", "totp",
+        "do not share", "never share", "don't share", "valid for",
+        "secret code", "reset code", "confirmation code", "confirm code",
+        "access code", "mpin", "tpin", "<#>"
     )
 
+    // Bounded repetition prevents catastrophic backtracking on crafted long messages.
     private val OTP_CODE_PATTERNS = listOf(
-        Regex("""(?:otp|code|pin|passcode|password)\s*(?:is|:|-|for\s+[\w\s]+is)?\s*(\d{4,8})\b""", RegexOption.IGNORE_CASE),
-        Regex("""\b(\d{4,8})\s+is\s+(?:your|the)\s+(?:otp|one[- ]time|verification|security|login|auth|reset)""", RegexOption.IGNORE_CASE),
-        Regex("""(?:use|enter)\s+(\d{4,8})\b""", RegexOption.IGNORE_CASE),
+        Regex("""(?:otp|code|pin|passcode|password)\s*(?:is|:|-|for\s+(?:\w+\s+){0,5}is)?\s*(?:G-)?(\d{4,8}|\d{3}-\d{3})\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(\d{4,8}|\d{3}-\d{3})\s+is\s+(?:your|the)\s+(?:\w+\s+){0,3}(?:otp|one[- ]time|verification|security|login|auth|reset|code|pin)""", RegexOption.IGNORE_CASE),
+        Regex("""(?:your|the)\s+(?:\w+\s+){0,3}(?:code|pin)\s*(?:is|:|-)\s*(?:G-)?(\d{4,8}|\d{3}-\d{3})\b""", RegexOption.IGNORE_CASE),
+        Regex("""(?:use|enter)\s+(?:code\s+)?(\d{4,8}|\d{3}-\d{3})\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(\d{6})\b""")
     )
 
+    private val IMPLICIT_OTP_PATTERN = Regex(
+        """(?:(?:your|the)\s+(?:\w+\s+){0,3}(?:code|pin)\s*(?:is|:|-)\s*(?:G-)?(?:\d{4,8}|\d{3}-\d{3})\b|\b(?:\d{4,8}|\d{3}-\d{3})\s+is\s+(?:your|the)\s+(?:\w+\s+){0,3}(?:code|pin)\b|\b(?:use|enter)\s+(?:code\s+)?(?:\d{4,8}|\d{3}-\d{3})\s+(?:to\s+(?:verify|login|log\s+in|sign\s+in|confirm|authenticate))\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val TRANSACTION_KEYWORDS = listOf(
-        "debited", "credited", "txn", "transaction", "a/c", "acct", "upi",
-        "neft", "rtgs", "imps", "withdrawn", "deposited", "spent", "paid ",
-        "payment received", "payment of", "sent rs", "received rs", "avl bal",
-        "available balance", "card ending", "ending in", "bank", "invoice",
+        "debited", "credited", "txn", "transaction", "a/c", "acct", "ac no",
+        "upi", "neft", "rtgs", "imps", "withdrawn", "deposited", "spent",
+        "paid ", "payment received", "payment of", "payment successful",
+        "sent rs", "sent inr", "sent $", "received rs", "received inr",
+        "avl bal", "available balance", "bal is", "balance is", "clear bal",
+        "card ending", "card xx", "ending in", "bank", "invoice",
         "receipt", "refund", "salary", "emi ", "autodebit", "auto-debit",
-        "purchase of", "charged ", "bill payment", "wallet", "mandate"
+        "autopay", "auto-pay", "nach", "purchase of", "charged ",
+        "bill payment", "bill paid", "wallet", "mandate", "atm "
+    )
+
+    private val STRICT_BANK_INDICATORS = listOf(
+        "debited", "credited", "avl bal", "available balance", "clear bal",
+        "a/c", "acct", "ac no", "spent", "withdrawn", "deposited",
+        "upi/", "neft", "rtgs", "imps", "payment received", "refunded",
+        "card ending", "card xx", "emi of"
     )
 
     private val DEBIT_KEYWORDS = listOf(
@@ -49,60 +74,135 @@ object SmsCategorizer {
         RegexOption.IGNORE_CASE
     )
 
-    private val OFFER_KEYWORDS = listOf(
-        "% off", "flat rs", "flat ₹", "flat $", "offer", "discount", "sale",
-        "cashback", "promo", "coupon", "voucher", "deal", "limited time",
-        "buy 1", "bogo", "free delivery", "save up to", "save rs", "save $",
-        "reward", "shop now", "exclusive", "t&c", "use code", "flash sale",
-        "extra ", "bonus points", "redeem", "unsubscribe", "stop to opt out",
-        "unlock ", "claim now", "mega sale", "hurry"
+    private val STRONG_OFFER_SPAM_KEYWORDS = listOf(
+        "% off", "% discount", "flat rs", "flat ₹", "flat $", "flat off",
+        "cashback", "coupon", "voucher", "promo code", "use code",
+        "flash sale", "mega sale", "festive sale", "clearance sale",
+        "limited time", "limited period", "buy 1", "bogo", "free delivery",
+        "save up to", "save upto", "save rs", "save $",
+        "shop now", "buy now", "apply now", "claim now", "grab now", "avail now",
+        "unsubscribe", "stop to opt out", "reply stop", "opt out", "opt-out",
+        "t&c", "congratulations", "you have won", "you won",
+        "pre-approved", "pre approved", "instant loan", "personal loan", "home loan",
+        "credit card", "no cost emi", "0% interest", "zero down",
+        "rummy", "jackpot", "lottery", "lucky draw", "betting", "casino",
+        "click here", "tap here", "refer & earn", "refer and earn",
+        "free gift", "free trial", "bonus points", "welcome bonus",
+        "last chance", "ending soon", "lowest price", "special price"
+    )
+
+    private val SOFT_OFFER_KEYWORDS = listOf(
+        "offer", "discount", "sale", "promo", "deal", "reward",
+        "exclusive", "extra ", "redeem", "unlock ", "hurry",
+        "book now", "order now", "download now", "know more",
+        "valid till", "valid until", "starting at", "prize", "loan"
     )
 
     private val UPDATE_KEYWORDS = listOf(
         "shipped", "delivered", "out for delivery", "order ", "tracking",
-        "booking", "confirmed", "appointment", "flight", "train", "pnr",
-        "ticket", "scheduled", "reminder", "parcel", "courier", "bill due",
-        "due on", "recharge", "plan expires", "expiring", "subscription",
-        "renew", "statement", "alert", "dispatched", "arriving", "delayed",
-        "gate ", "boarding", "pickup", "service request", "resolved"
+        "awb", "booking", "confirmed", "appointment", "flight", "train", "pnr",
+        "ticket", "scheduled", "rescheduled", "cancelled", "canceled",
+        "reminder", "parcel", "courier", "bill due", "bill generated",
+        "due on", "due date", "recharge", "plan expires", "expiring",
+        "validity", "data exhausted", "data alert", "subscription",
+        "renew", "renewal", "statement", "alert", "dispatched", "arriving",
+        "delayed", "gate ", "boarding", "pickup", "service request",
+        "resolved", "complaint", "kyc", "warranty", "dear customer",
+        "dear user", "dear subscriber", "dear member", "do not reply"
     )
 
-    private val SHORTCODE_HEADER_PATTERN = Regex("""^[A-Za-z]{2}-[A-Za-z0-9]{3,10}$|^[A-Za-z]{3,11}$""")
+    private val URL_PATTERN = Regex("""(?:https?://|www\.|bit\.ly/|tinyurl\.com/|t\.co/|goo\.gl/|wa\.me/|rb\.gy/|cutt\.ly/|shorturl\.at/)\S*""", RegexOption.IGNORE_CASE)
+    private val SHORT_URL_PATTERN = Regex("""(?:bit\.ly/|tinyurl\.com/|t\.co/|goo\.gl/|rb\.gy/|cutt\.ly/|shorturl\.at/)""", RegexOption.IGNORE_CASE)
+    private val DLT_PROMO_HEADER_PATTERN = Regex("""^[A-Za-z]{2}-[A-Za-z0-9]{2,12}-P$""", RegexOption.IGNORE_CASE)
+    private val TELEMARKETER_140_PATTERN = Regex("""^(?:\+?91)?140\d{7}$""")
+    private val SHORTCODE_HEADER_PATTERN = Regex("""^[A-Za-z]{2}-[A-Za-z0-9]{2,12}(?:-[A-Za-z])?$|^[A-Za-z0-9\-]{3,14}$""")
+    private val DIALABLE_PHONE_PATTERN = Regex("""^[0-9+*#()\-\s]{1,32}$""")
+    private val CONTROL_CHARS_PATTERN = Regex("""[\p{Cntrl}&&[^\n\t]]""")
+
+    fun sanitizeAddress(raw: String): String =
+        raw.replace(Regex("""[\p{Cntrl}]"""), "")
+            .trim()
+            .take(MAX_ADDRESS_LENGTH)
+
+    fun sanitizeBody(raw: String): String =
+        raw.replace(CONTROL_CHARS_PATTERN, "")
+            .trim()
+            .take(MAX_BODY_LENGTH)
+
+    fun sanitizeDialerNumber(raw: String): String? {
+        val cleaned = raw.replace(Regex("""[\p{Cntrl}]"""), "").trim()
+        if (cleaned.isEmpty() || !DIALABLE_PHONE_PATTERN.matches(cleaned)) return null
+        return cleaned
+    }
 
     fun categorize(address: String, body: String): CategorizationResult {
-        val lower = body.lowercase(Locale.ROOT)
-        val isBusinessSender = isBusinessOrShortcode(address)
+        val safeAddress = sanitizeAddress(address)
+        val safeBody = if (body.length > MAX_SCAN_LENGTH) body.substring(0, MAX_SCAN_LENGTH) else body
+        val lower = safeBody.lowercase(Locale.ROOT)
+        val isBusinessSender = isBusinessOrShortcode(safeAddress)
+        val isPromoSender = isPromotionalSender(safeAddress)
 
+        // 1. OTPs
         val hasOtpKeyword = OTP_KEYWORDS.any { lower.contains(it) }
-        val otpCode = if (hasOtpKeyword) extractOtpCode(body) else null
-        if (hasOtpKeyword && (otpCode != null || lower.contains("otp") || lower.contains("verification code"))) {
+        val hasImplicitOtp = !hasOtpKeyword && IMPLICIT_OTP_PATTERN.containsMatchIn(safeBody)
+        val otpCode = if (hasOtpKeyword || hasImplicitOtp) extractOtpCode(safeBody) else null
+        if ((hasOtpKeyword && (otpCode != null || lower.contains("otp") || lower.contains("verification code"))) ||
+            (hasImplicitOtp && otpCode != null)
+        ) {
             return CategorizationResult(
                 category = MessageCategory.OTPS,
                 extractedOtp = otpCode
             )
         }
 
-        val parsedTxn = extractTransaction(body, lower)
+        // 2. Promotional/Spam vs Transaction disambiguation
+        val parsedTxn = extractTransaction(safeBody, lower)
+        val hasStrictBankSignal = STRICT_BANK_INDICATORS.any { lower.contains(it) }
         val hasTxnKeyword = TRANSACTION_KEYWORDS.any { lower.contains(it) }
-        val isPromotionalCashback = lower.contains("upto") || lower.contains("up to") || lower.contains("win ") || lower.contains("get flat")
-        if ((hasTxnKeyword && !isPromotionalCashback) || (parsedTxn != null && isBusinessSender && !lower.contains("off") && !lower.contains("sale"))) {
-            val isOfferInstead = OFFER_KEYWORDS.count { lower.contains(it) } >= 2 &&
-                !lower.contains("debited") && !lower.contains("credited") && !lower.contains("avl bal")
-            if (!isOfferInstead) {
-                return CategorizationResult(
-                    category = MessageCategory.TRANSACTIONS,
-                    parsedTransaction = parsedTxn
-                )
-            }
+        val strongOfferHits = STRONG_OFFER_SPAM_KEYWORDS.count { lower.contains(it) }
+        val softOfferHits = SOFT_OFFER_KEYWORDS.count { lower.contains(it) }
+        val hasUrl = URL_PATTERN.containsMatchIn(safeBody)
+        val hasShortUrl = SHORT_URL_PATTERN.containsMatchIn(safeBody)
+
+        val isPromotionalCashback = lower.contains("upto") || lower.contains("up to") ||
+            lower.contains("win ") || lower.contains("get flat") ||
+            lower.contains("pre-approved") || lower.contains("loan")
+
+        if (!isPromoSender &&
+            ((hasStrictBankSignal && !isPromotionalCashback) ||
+                (hasTxnKeyword && !isPromotionalCashback && strongOfferHits == 0) ||
+                (parsedTxn != null && isBusinessSender && strongOfferHits == 0 && softOfferHits == 0 && !hasShortUrl))
+        ) {
+            return CategorizationResult(
+                category = MessageCategory.TRANSACTIONS,
+                parsedTransaction = parsedTxn
+            )
         }
 
-        val offerScore = OFFER_KEYWORDS.count { lower.contains(it) }
-        if (offerScore >= 2 || (offerScore >= 1 && (isBusinessSender || lower.contains("% off") || lower.contains("coupon") || lower.contains("promo")))) {
+        // 3. Offers & Promotional / Spam messages (from shortcodes OR 10-digit numbers)
+        val updateScore = UPDATE_KEYWORDS.count { lower.contains(it) }
+        if (isPromoSender ||
+            strongOfferHits >= 1 ||
+            softOfferHits >= 2 ||
+            (softOfferHits >= 1 && (isBusinessSender || hasUrl)) ||
+            (hasShortUrl && updateScore == 0)
+        ) {
             return CategorizationResult(category = MessageCategory.OFFERS)
         }
 
-        val updateScore = UPDATE_KEYWORDS.count { lower.contains(it) }
-        if (updateScore >= 1 && (isBusinessSender || updateScore >= 2 || lower.contains("pnr") || lower.contains("out for delivery") || lower.contains("delivered"))) {
+        // 4. Service / Delivery / Travel / Bill / Automated Updates
+        if (updateScore >= 1 && (isBusinessSender || updateScore >= 2 || hasUrl ||
+                lower.contains("pnr") || lower.contains("out for delivery") ||
+                lower.contains("delivered") || lower.contains("dear customer"))
+        ) {
+            return CategorizationResult(
+                category = MessageCategory.UPDATES,
+                parsedTransaction = parsedTxn
+            )
+        }
+
+        // Any remaining alphanumeric/shortcode/automated business sender should not clutter Personal
+        if (isBusinessSender) {
             return CategorizationResult(
                 category = MessageCategory.UPDATES,
                 parsedTransaction = parsedTxn
@@ -112,26 +212,38 @@ object SmsCategorizer {
         return CategorizationResult(category = MessageCategory.PERSONAL)
     }
 
+    fun isPromotionalSender(address: String): Boolean {
+        val trimmed = address.trim()
+        if (DLT_PROMO_HEADER_PATTERN.matches(trimmed)) return true
+        val digitsOnly = trimmed.filter { it.isDigit() }
+        return TELEMARKETER_140_PATTERN.matches(digitsOnly)
+    }
+
     fun isBusinessOrShortcode(address: String): Boolean {
         val trimmed = address.trim()
         if (trimmed.isEmpty()) return false
-        if (SHORTCODE_HEADER_PATTERN.matches(trimmed)) return true
+        if (isPromotionalSender(trimmed)) return true
         if (trimmed.any { it.isLetter() }) return true
+        if (SHORTCODE_HEADER_PATTERN.matches(trimmed) && !isDialablePhoneNumber(trimmed)) return true
         val digitsOnly = trimmed.filter { it.isDigit() }
         return digitsOnly.length in 3..6
     }
 
     fun isDialablePhoneNumber(address: String): Boolean {
-        val digits = address.filter { it.isDigit() }
-        return digits.length >= 7 && address.none { it.isLetter() }
+        val trimmed = address.trim()
+        if (!DIALABLE_PHONE_PATTERN.matches(trimmed)) return false
+        val digits = trimmed.filter { it.isDigit() }
+        return digits.length >= 7 && trimmed.none { it.isLetter() }
     }
 
     fun extractOtpCode(body: String): String? {
+        val bounded = if (body.length > MAX_SCAN_LENGTH) body.substring(0, MAX_SCAN_LENGTH) else body
         for (pattern in OTP_CODE_PATTERNS) {
-            val match = pattern.find(body)
-            val candidate = match?.groupValues?.getOrNull(1)
-            if (candidate != null && !isLikelyYearOrAmount(candidate, body, match.range)) {
-                return candidate
+            val match = pattern.find(bounded)
+            val rawCandidate = match?.groupValues?.getOrNull(1)
+            val normalized = rawCandidate?.replace("-", "")
+            if (normalized != null && !isLikelyYearOrAmount(normalized, bounded, match.range)) {
+                return normalized
             }
         }
         return null
@@ -147,10 +259,12 @@ object SmsCategorizer {
     }
 
     fun extractTransaction(body: String, lowerBody: String = body.lowercase(Locale.ROOT)): ParsedTransaction? {
-        val match = AMOUNT_PATTERN.find(body) ?: return null
+        val bounded = if (body.length > MAX_SCAN_LENGTH) body.substring(0, MAX_SCAN_LENGTH) else body
+        val match = AMOUNT_PATTERN.find(bounded) ?: return null
         val rawCurrency = match.groupValues[1].uppercase(Locale.ROOT)
         val rawNumber = match.groupValues[2]
         val numeric = rawNumber.replace(",", "").toDoubleOrNull() ?: return null
+        if (!numeric.isFinite() || numeric < 0.0) return null
         val symbol = when {
             rawCurrency.startsWith("RS") || rawCurrency == "INR" || rawCurrency == "₹" -> "₹"
             rawCurrency == "USD" || rawCurrency == "$" -> "$"
@@ -179,7 +293,8 @@ object SmsCategorizer {
     }
 
     fun normalizeThreadKey(address: String): String {
-        val trimmed = address.trim()
+        val trimmed = sanitizeAddress(address)
+        if (trimmed.isEmpty()) return "UNKNOWN"
         return if (isDialablePhoneNumber(trimmed)) {
             val digits = trimmed.filter { it.isDigit() }
             if (digits.length > 10) digits.takeLast(10) else digits

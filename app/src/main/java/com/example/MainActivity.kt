@@ -1,11 +1,18 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.app.role.RoleManager
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
+import android.provider.Telephony
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -37,8 +44,10 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +61,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.categorizer.SmsCategorizer
 import com.example.ui.MessagesUiState
 import com.example.ui.MessagesViewModel
 import com.example.ui.screens.ComposeMessageScreen
@@ -66,13 +76,59 @@ private const val ROUTE_CONVERSATION = "conversation"
 private const val ROUTE_COMPOSE = "compose"
 private const val ROUTE_SETTINGS = "settings"
 
+data class IncomingSmsPrefill(
+    val recipient: String,
+    val body: String
+)
+
+internal fun encodeRouteKey(rawKey: String): String =
+    Base64.encodeToString(
+        rawKey.toByteArray(Charsets.UTF_8),
+        Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+    )
+
+private val URL_SAFE_BASE64_PATTERN = Regex("""^[A-Za-z0-9\-_]+$""")
+
+internal fun decodeRouteKey(encoded: String?): String? {
+    if (encoded.isNullOrBlank() || !URL_SAFE_BASE64_PATTERN.matches(encoded)) return null
+    return try {
+        String(
+            Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
+            Charsets.UTF_8
+        )
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+internal fun parseSafeSmsIntent(intent: Intent?): IncomingSmsPrefill? {
+    if (intent == null) return null
+    if (intent.action == Intent.ACTION_SEND) {
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val safeBody = SmsCategorizer.sanitizeBody(sharedText)
+        return if (safeBody.isEmpty()) null else IncomingSmsPrefill(recipient = "", body = safeBody)
+    }
+    if (intent.action != Intent.ACTION_SENDTO) return null
+    val data = intent.data ?: return null
+    val scheme = data.scheme?.lowercase() ?: return null
+    if (scheme != "sms" && scheme != "smsto" && scheme != "mms" && scheme != "mmsto") return null
+    val rawRecipient = data.schemeSpecificPart.orEmpty().substringBefore("?")
+    val safeRecipient = SmsCategorizer.sanitizeDialerNumber(rawRecipient).orEmpty()
+    val rawBody = intent.getStringExtra("sms_body").orEmpty()
+    val safeBody = SmsCategorizer.sanitizeBody(rawBody)
+    if (safeRecipient.isEmpty() && safeBody.isEmpty()) return null
+    return IncomingSmsPrefill(recipient = safeRecipient, body = safeBody)
+}
+
 class MainActivity : ComponentActivity() {
 
     private var appViewModel: MessagesViewModel? = null
+    private var pendingPrefill by mutableStateOf<IncomingSmsPrefill?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingPrefill = parseSafeSmsIntent(intent)
 
         val repository = (application as MessagesApp).container.messagesRepository
         val factory = MessagesViewModel.Factory(repository)
@@ -81,9 +137,19 @@ class MainActivity : ComponentActivity() {
             MessagesTheme {
                 val vm: MessagesViewModel = viewModel(factory = factory)
                 appViewModel = vm
-                MessagesRoot(viewModel = vm)
+                MessagesRoot(
+                    viewModel = vm,
+                    incomingPrefill = pendingPrefill,
+                    onConsumePrefill = { pendingPrefill = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingPrefill = parseSafeSmsIntent(intent)
     }
 
     override fun onResume() {
@@ -93,12 +159,27 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MessagesRoot(viewModel: MessagesViewModel) {
+private fun MessagesRoot(
+    viewModel: MessagesViewModel,
+    incomingPrefill: IncomingSmsPrefill? = null,
+    onConsumePrefill: () -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val navController = rememberNavController()
+    var composeRecipient by remember { mutableStateOf("") }
+    var composeBody by remember { mutableStateOf("") }
+
+    LaunchedEffect(incomingPrefill) {
+        if (incomingPrefill != null) {
+            composeRecipient = incomingPrefill.recipient
+            composeBody = incomingPrefill.body
+            onConsumePrefill()
+            navController.navigate(ROUTE_COMPOSE)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -114,20 +195,84 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
     }
 
     val requestSmsPermissions: () -> Unit = {
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.READ_SMS,
-                Manifest.permission.SEND_SMS,
-                Manifest.permission.READ_CONTACTS
-            )
-        )
+        val perms = buildList {
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.SEND_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.RECEIVE_MMS)
+            add(Manifest.permission.READ_CONTACTS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+        permissionLauncher.launch(perms)
+    }
+
+    val defaultSmsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.refreshDefaultSmsStatus()
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.onSmsPermissionsGranted()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
+        } else {
+            viewModel.refreshInbox(showToast = false)
+        }
+    }
+
+    val requestDefaultSmsApp: () -> Unit = {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = context.getSystemService(RoleManager::class.java)
+                if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                    defaultSmsLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_SMS))
+                } else {
+                    val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                        putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
+                    }
+                    defaultSmsLauncher.launch(intent)
+                }
+            } else {
+                val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                    putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
+                }
+                defaultSmsLauncher.launch(intent)
+            }
+        } catch (_: Exception) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Open Android Default apps settings to choose Messages.")
+            }
+        }
     }
 
     val copyOtpToClipboard: (String) -> Unit = { code ->
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("OTP Code", code))
-        scope.launch {
-            snackbarHostState.showSnackbar("Copied code $code")
+        val safeCode = code.filter { it.isDigit() }.take(10)
+        if (safeCode.isNotEmpty()) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("OTP Code", safeCode).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    description.extras = PersistableBundle().apply {
+                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+                }
+            }
+            clipboard.setPrimaryClip(clip)
+            scope.launch {
+                snackbarHostState.showSnackbar("Copied code $safeCode")
+            }
+        }
+    }
+
+    val copyTextToClipboard: (String) -> Unit = { text ->
+        val safeText = SmsCategorizer.sanitizeBody(text)
+        if (safeText.isNotEmpty()) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Message text", safeText))
+            scope.launch {
+                snackbarHostState.showSnackbar("Copied to clipboard")
+            }
         }
     }
 
@@ -152,17 +297,30 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                                 uiState = uiState,
                                 selectedThreadKeyForSplit = uiState.selectedThreadKey,
                                 onRequestSmsPermission = requestSmsPermissions,
+                                onRequestDefaultSmsApp = requestDefaultSmsApp,
                                 onEnableSamplePreview = viewModel::enableSamplePreview,
                                 onExitSamplePreview = viewModel::exitSamplePreview,
                                 onSelectCategory = viewModel::selectCategory,
                                 onSearchQueryChange = viewModel::updateSearchQuery,
                                 onToggleArchiveView = viewModel::setShowingArchived,
                                 onOpenThread = { thread -> viewModel.selectThread(thread.threadKey) },
-                                onOpenCompose = { navController.navigate(ROUTE_COMPOSE) },
+                                onOpenCompose = {
+                                    composeRecipient = ""
+                                    composeBody = ""
+                                    navController.navigate(ROUTE_COMPOSE)
+                                },
                                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                 onCopyOtp = copyOtpToClipboard,
                                 onCleanupExpiredOtps = viewModel::cleanupExpiredOtps,
                                 onRefreshInbox = { viewModel.refreshInbox(showToast = true) },
+                                onToggleThreadSelection = viewModel::toggleThreadSelection,
+                                onSelectAllVisible = viewModel::selectAllVisibleThreads,
+                                onClearSelection = viewModel::clearThreadSelection,
+                                onPinSelected = viewModel::togglePinSelected,
+                                onToggleReadSelected = viewModel::toggleReadSelected,
+                                onArchiveSelected = viewModel::toggleArchiveSelected,
+                                onMoveSelectedCategory = viewModel::moveSelectedToCategory,
+                                onDeleteSelected = viewModel::deleteSelected,
                                 onPinToggle = viewModel::togglePin,
                                 onReadToggle = viewModel::toggleReadState,
                                 onArchiveToggle = viewModel::toggleArchive,
@@ -181,6 +339,7 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                                     onBack = { viewModel.selectThread(null) },
                                     onSendMessage = { addr, body -> viewModel.sendMessage(addr, body) },
                                     onCopyOtp = copyOtpToClipboard,
+                                    onCopyText = copyTextToClipboard,
                                     onCall = viewModel::openDialer,
                                     onPinToggle = { viewModel.togglePin(detailThread.threadKey) },
                                     onReadToggle = { viewModel.toggleReadState(detailThread) },
@@ -205,6 +364,7 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                             uiState = uiState,
                             selectedThreadKeyForSplit = null,
                             onRequestSmsPermission = requestSmsPermissions,
+                            onRequestDefaultSmsApp = requestDefaultSmsApp,
                             onEnableSamplePreview = viewModel::enableSamplePreview,
                             onExitSamplePreview = viewModel::exitSamplePreview,
                             onSelectCategory = viewModel::selectCategory,
@@ -212,13 +372,25 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                             onToggleArchiveView = viewModel::setShowingArchived,
                             onOpenThread = { thread ->
                                 viewModel.selectThread(thread.threadKey)
-                                navController.navigate("$ROUTE_CONVERSATION/${Uri.encode(thread.threadKey)}")
+                                navController.navigate("$ROUTE_CONVERSATION/${encodeRouteKey(thread.threadKey)}")
                             },
-                            onOpenCompose = { navController.navigate(ROUTE_COMPOSE) },
+                            onOpenCompose = {
+                                composeRecipient = ""
+                                composeBody = ""
+                                navController.navigate(ROUTE_COMPOSE)
+                            },
                             onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                             onCopyOtp = copyOtpToClipboard,
                             onCleanupExpiredOtps = viewModel::cleanupExpiredOtps,
                             onRefreshInbox = { viewModel.refreshInbox(showToast = true) },
+                            onToggleThreadSelection = viewModel::toggleThreadSelection,
+                            onSelectAllVisible = viewModel::selectAllVisibleThreads,
+                            onClearSelection = viewModel::clearThreadSelection,
+                            onPinSelected = viewModel::togglePinSelected,
+                            onToggleReadSelected = viewModel::toggleReadSelected,
+                            onArchiveSelected = viewModel::toggleArchiveSelected,
+                            onMoveSelectedCategory = viewModel::moveSelectedToCategory,
+                            onDeleteSelected = viewModel::deleteSelected,
                             onPinToggle = viewModel::togglePin,
                             onReadToggle = viewModel::toggleReadState,
                             onArchiveToggle = viewModel::toggleArchive,
@@ -234,9 +406,11 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                 arguments = listOf(navArgument("threadKey") { type = NavType.StringType })
             ) { backStackEntry ->
                 val encoded = backStackEntry.arguments?.getString("threadKey")
-                val key = encoded?.let { Uri.decode(it) }
-                val thread = uiState.activeThreads.firstOrNull { it.threadKey == key }
-                    ?: uiState.archivedThreads.firstOrNull { it.threadKey == key }
+                val key = decodeRouteKey(encoded)
+                val thread = key?.let { k ->
+                    uiState.activeThreads.firstOrNull { it.threadKey == k }
+                        ?: uiState.archivedThreads.firstOrNull { it.threadKey == k }
+                }
 
                 if (thread != null) {
                     ConversationScreen(
@@ -245,6 +419,7 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                         onBack = { navController.popBackStack() },
                         onSendMessage = { addr, body -> viewModel.sendMessage(addr, body) },
                         onCopyOtp = copyOtpToClipboard,
+                        onCopyText = copyTextToClipboard,
                         onCall = viewModel::openDialer,
                         onPinToggle = { viewModel.togglePin(thread.threadKey) },
                         onReadToggle = { viewModel.toggleReadState(thread) },
@@ -266,7 +441,9 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                         viewModel.sendMessage(recipient, body) {
                             navController.popBackStack()
                         }
-                    }
+                    },
+                    initialRecipient = composeRecipient,
+                    initialBody = composeBody
                 )
             }
 
@@ -282,6 +459,7 @@ private fun MessagesRoot(viewModel: MessagesViewModel) {
                     onToggleUnreadBadges = viewModel::setShowUnreadBadges,
                     onToggleCategoryTagsInAll = viewModel::setShowCategoryTagsInAll,
                     onRequestSmsPermission = requestSmsPermissions,
+                    onRequestDefaultSmsApp = requestDefaultSmsApp,
                     onEnableSamplePreview = {
                         viewModel.enableSamplePreview()
                         navController.popBackStack()
