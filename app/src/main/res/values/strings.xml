@@ -1,0 +1,88 @@
+<resources>
+    <string name="app_name">Messages</string>
+    <string name="search_placeholder">Search messages, OTPs, amounts</string>
+    <string name="start_chat">Start chat</string>
+    <string name="settings_title">Message organization</string>
+    <string name="settings_tooltip">Message organization settings</string>
+    <string name="back">Back</string>
+    <string name="clear_search">Clear search</string>
+    <string name="more_options">More options</string>
+    <string name="archive">Archived</string>
+    <string name="inbox">Inbox</string>
+    <string name="compose_title">New message</string>
+    <string name="send">Send</string>
+    <string name="call">Call sender</string>
+    <string name="copy_otp">Copy</string>
+    <string name="copied_otp">Copied code %1$s</string>
+
+    <!-- Categories -->
+    <string name="cat_all">All</string>
+    <string name="cat_personal">Personal</string>
+    <string name="cat_transactions">Transactions</string>
+    <string name="cat_otps">OTPs</string>
+    <string name="cat_offers">Offers</string>
+    <string name="cat_updates">Updates</string>
+
+    <!-- Permission & Preview banners -->
+    <string name="connect_sms_title">Turn on categorized SMS</string>
+    <string name="connect_sms_body">Allow SMS access to organize your phone\'s real text messages into Personal, Transactions, OTPs, Offers, and Updates.</string>
+    <string name="allow_sms_access">Allow SMS access</string>
+    <string name="preview_sample_inbox">Preview sample inbox</string>
+    <string name="sample_mode_label">Sample preview · Not your phone SMS</string>
+    <string name="connect_real_sms">Connect SMS</string>
+    <string name="exit_preview">Exit preview</string>
+
+    <!-- Empty States -->
+    <string name="empty_category_title">No %1$s messages</string>
+    <string name="empty_category_body">Messages matching this category will appear here automatically.</string>
+    <string name="empty_search_title">No matches found</string>
+    <string name="empty_search_body">Try searching by sender name, OTP code, or amount.</string>
+    <string name="empty_inbox_title">Your inbox is empty</string>
+    <string name="empty_inbox_body">New SMS messages on your phone will be sorted into categories automatically.</string>
+    <string name="empty_archive_title">No archived messages</string>
+    <string name="empty_archive_body">Archive any conversation to keep your main inbox tidy.</string>
+
+    <!-- Settings -->
+    <string name="setting_view_by_category">View messages by category</string>
+    <string name="setting_view_by_category_desc">Sort texts into Personal, Transactions, OTPs, Offers, and Updates tabs</string>
+    <string name="setting_primary_category">Primary message category</string>
+    <string name="setting_primary_category_desc">Choose which tab opens first when you launch Messages</string>
+    <string name="setting_auto_delete_otp">Auto-delete OTPs after 24 hrs</string>
+    <string name="setting_auto_delete_otp_desc">Automatically hide expired one-time passwords older than 24 hours</string>
+    <string name="setting_otp_copy_chips">One-tap OTP copy chips</string>
+    <string name="setting_otp_copy_chips_desc">Show a quick copy code button on OTP conversations</string>
+    <string name="setting_amount_pills">Highlight transaction amounts</string>
+    <string name="setting_amount_pills_desc">Show parsed debit and credit amounts inside transaction previews</string>
+    <string name="setting_unread_badges">Show unread count badges</string>
+    <string name="setting_unread_badges_desc">Display unread message counts on each category tab</string>
+    <string name="setting_category_badges_all">Show category tags in All</string>
+    <string name="setting_category_badges_all_desc">Label each message with its category when viewing the All tab</string>
+    <string name="guide_title">Enable in your phone\'s default Messages app</string>
+    <string name="guide_subtitle">Steps if your phone has Google Messages installed</string>
+    <string name="guide_body">1. Open Google Messages\n2. Tap your profile picture (top right)\n3. Go to Messages settings → Message organization\n4. Turn on \"View messages by category\"\n\nNote: Google restricts this toggle by region and carrier, so many phones do not show it. This app gives you the full categorized inbox on any Android phone.</string>
+
+    <!-- Actions -->
+    <string name="action_pin">Pin to top</string>
+    <string name="action_unpin">Unpin</string>
+    <string name="action_mark_read">Mark as read</string>
+    <string name="action_mark_unread">Mark as unread</string>
+    <string name="action_archive">Archive</string>
+    <string name="action_unarchive">Move to inbox</string>
+    <string name="action_move_category">Move to category</string>
+    <string name="action_delete">Delete</string>
+    <string name="cleanup_expired_otps">Clean up %1$d expired</string>
+    <string name="message_hint">Text message</string>
+    <string name="recipient_hint">Phone number or contact</string>
+    <string name="compose_body_hint">Write your SMS message…</string>
+    <string name="sms_permission_rationale">SMS permission lets Messages organize your inbox on-device. Nothing ever leaves your phone.</string>
+    <string name="default_sms_note">If sending directly is unavailable, Messages opens your phone\'s SMS composer with your text ready.</string>
+    <string name="reset_rules">Reset custom category rules</string>
+    <string name="reset_rules_done">Custom category rules reset</string>
+    <string name="expired_otps_cleaned">Removed %1$d expired OTPs</string>
+    <string name="refresh_inbox">Refresh inbox</string>
+    <string name="inbox_refreshed">Inbox refreshed</string>
+    <string name="open_app_settings">Open app settings</string>
+    <string name="select_detail_prompt">Select a conversation to read messages</string>
+    <string name="text_sms_badge">SMS</string>
+    <string name="category_updated">Moved to %1$s</string>
+</resources>

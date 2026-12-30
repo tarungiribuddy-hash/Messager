@@ -1,0 +1,6 @@
+{
+  "name": "Messages",
+  "description": "SMS inbox app with View messages by category enabled (All, Personal, Transactions, OTPs, Offers, Updates), one-tap OTP copy, auto-clean expired OTPs, and full category settings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
