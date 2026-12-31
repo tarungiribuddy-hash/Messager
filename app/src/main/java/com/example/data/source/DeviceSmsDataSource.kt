@@ -20,15 +20,20 @@ import com.example.data.categorizer.SmsCategorizer
 import com.example.data.model.ContactSuggestion
 import com.example.data.model.SmsMessageItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 class DeviceSmsDataSource(private val context: Context) {
 
-    private val contactNameCache = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var cachedContactNames: Map<String, String>? = null
+
+    @Volatile
+    private var lastContactsLoadAtMs: Long = 0L
 
     fun hasReadSmsPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
@@ -81,100 +86,186 @@ class DeviceSmsDataSource(private val context: Context) {
         }
     }
 
-    suspend fun loadDeviceMessages(limit: Int = 5000): Pair<List<SmsMessageItem>, Map<String, String>> =
-        withContext(Dispatchers.IO) {
-            if (!hasReadSmsPermission()) return@withContext emptyList<SmsMessageItem>() to emptyMap()
+    suspend fun loadDeviceMessages(limit: Int = DEFAULT_SMS_LIMIT): Pair<List<SmsMessageItem>, Map<String, String>> =
+        loadDeviceMessagesProgressive(limit = limit) { _, _ -> }
 
-            val safeLimit = limit.coerceIn(1, 10000)
-            val messages = mutableListOf<SmsMessageItem>()
-            val resolvedNames = mutableMapOf<String, String>()
-            val canReadContacts = hasContactsPermission()
+    suspend fun loadDeviceMessagesProgressive(
+        limit: Int = DEFAULT_SMS_LIMIT,
+        initialBatchSize: Int = INITIAL_FAST_BATCH_SIZE,
+        onInitialBatch: suspend (List<SmsMessageItem>, Map<String, String>) -> Unit
+    ): Pair<List<SmsMessageItem>, Map<String, String>> = withContext(Dispatchers.IO) {
+        if (!hasReadSmsPermission()) return@withContext emptyList<SmsMessageItem>() to emptyMap()
 
-            val projection = arrayOf(
-                Telephony.Sms._ID,
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.BODY,
-                Telephony.Sms.DATE,
-                Telephony.Sms.READ,
-                Telephony.Sms.TYPE
-            )
+        val safeLimit = limit.coerceIn(1, 5000)
+        val fastBatchTarget = initialBatchSize.coerceIn(1, safeLimit)
+        val canReadContacts = hasContactsPermission()
 
-            try {
-                context.contentResolver.query(
-                    Telephony.Sms.CONTENT_URI,
-                    projection,
-                    null,
-                    null,
-                    "${Telephony.Sms.DATE} DESC"
-                )?.use { cursor ->
-                    val idIdx = cursor.getColumnIndexOrThrow(Telephony.Sms._ID)
-                    val addrIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
-                    val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
-                    val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
-                    val readIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.READ)
-                    val typeIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.TYPE)
-
-                    var count = 0
-                    while (cursor.moveToNext() && count < safeLimit) {
-                        val id = "sms_${cursor.getLong(idIdx)}"
-                        val rawAddr = cursor.getString(addrIdx).orEmpty()
-                        val address = SmsCategorizer.sanitizeAddress(rawAddr).ifEmpty { "Unknown" }
-                        val body = cursor.getString(bodyIdx).orEmpty()
-                        val date = cursor.getLong(dateIdx).coerceAtLeast(0L)
-                        val isRead = cursor.getInt(readIdx) == 1
-                        val type = cursor.getInt(typeIdx)
-                        if (type == Telephony.Sms.MESSAGE_TYPE_DRAFT) continue
-                        val isOutgoing = type == Telephony.Sms.MESSAGE_TYPE_SENT ||
-                            type == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
-                            type == Telephony.Sms.MESSAGE_TYPE_QUEUED
-
-                        val threadKey = SmsCategorizer.normalizeThreadKey(address)
-                        val result = SmsCategorizer.categorize(address, body)
-
-                        if (canReadContacts && !resolvedNames.containsKey(threadKey) && SmsCategorizer.isDialablePhoneNumber(address)) {
-                            resolveContactName(address)?.let { resolvedNames[threadKey] = it }
-                        }
-
-                        messages.add(
-                            SmsMessageItem(
-                                id = id,
-                                threadKey = threadKey,
-                                address = address,
-                                body = body,
-                                timestampMillis = date,
-                                isOutgoing = isOutgoing,
-                                isRead = isRead || isOutgoing,
-                                autoCategory = result.category,
-                                extractedOtp = result.extractedOtp,
-                                parsedTransaction = result.parsedTransaction
-                            )
-                        )
-                        count++
-                    }
-                }
-            } catch (_: SecurityException) {
-                return@withContext emptyList<SmsMessageItem>() to emptyMap()
-            } catch (_: Exception) {
-                // Keep any messages already loaded or continue to MMS
+        coroutineScope {
+            // Start bulk contacts query concurrently; Phase 1 will not block on it.
+            val contactsDeferred = async(Dispatchers.IO) {
+                if (canReadContacts) loadBulkContactNames() else emptyMap()
             }
 
+            // Phase 1: Bounded SQLite LIMIT query (~10-20ms on real phones) for instant inbox display.
+            val initialMessages = querySmsBatch(limit = fastBatchTarget)
+            if (initialMessages.isNotEmpty()) {
+                onInitialBatch(initialMessages, cachedContactNames.orEmpty())
+            }
+
+            // Phase 2: Full bounded SMS history + recent batched MMS + complete contact names.
+            val allMessages = if (safeLimit > fastBatchTarget && initialMessages.size >= fastBatchTarget) {
+                querySmsBatch(limit = safeLimit)
+            } else {
+                initialMessages
+            }
+
+            val mutableMessages = allMessages.toMutableList()
             loadMmsMessages(
-                maxItems = minOf(safeLimit, 500),
-                canReadContacts = canReadContacts,
-                resolvedNames = resolvedNames,
-                outMessages = messages
+                maxItems = minOf(safeLimit, DEFAULT_MMS_LIMIT),
+                outMessages = mutableMessages
             )
 
-            messages.sortByDescending { it.timestampMillis }
-            messages to resolvedNames
+            val finalNames = contactsDeferred.await()
+            mutableMessages.sortByDescending { it.timestampMillis }
+            mutableMessages to finalNames
         }
+    }
+
+    private fun querySmsBatch(limit: Int): ArrayList<SmsMessageItem> {
+        val messages = ArrayList<SmsMessageItem>(minOf(limit, 128))
+        val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.READ,
+            Telephony.Sms.TYPE
+        )
+
+        val cursor = try {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC LIMIT $limit"
+            )
+        } catch (_: IllegalArgumentException) {
+            // Fallback for custom providers that disallow LIMIT inside sortOrder
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC"
+            )
+        } catch (_: SecurityException) {
+            return messages
+        } catch (_: Exception) {
+            return messages
+        }
+
+        cursor?.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+            val addrIdx = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+            val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+
+            while (c.moveToNext() && messages.size < limit) {
+                val type = c.getInt(typeIdx)
+                if (type == Telephony.Sms.MESSAGE_TYPE_DRAFT) continue
+
+                val id = "sms_${c.getLong(idIdx)}"
+                val rawAddr = c.getString(addrIdx).orEmpty()
+                val address = SmsCategorizer.sanitizeAddress(rawAddr).ifEmpty { "Unknown" }
+                val body = c.getString(bodyIdx).orEmpty()
+                val date = c.getLong(dateIdx).coerceAtLeast(0L)
+                val isRead = c.getInt(readIdx) == 1
+                val isOutgoing = type == Telephony.Sms.MESSAGE_TYPE_SENT ||
+                    type == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
+                    type == Telephony.Sms.MESSAGE_TYPE_QUEUED
+
+                val threadKey = SmsCategorizer.normalizeThreadKey(address)
+                val result = SmsCategorizer.categorize(address, body)
+
+                messages.add(
+                    SmsMessageItem(
+                        id = id,
+                        threadKey = threadKey,
+                        address = address,
+                        body = body,
+                        timestampMillis = date,
+                        isOutgoing = isOutgoing,
+                        isRead = isRead || isOutgoing,
+                        autoCategory = result.category,
+                        extractedOtp = result.extractedOtp,
+                        parsedTransaction = result.parsedTransaction
+                    )
+                )
+            }
+        }
+        return messages
+    }
+
+    private fun loadBulkContactNames(): Map<String, String> {
+        val now = System.currentTimeMillis()
+        cachedContactNames?.let { cached ->
+            if (now - lastContactsLoadAtMs < CONTACTS_CACHE_TTL_MS) {
+                return cached
+            }
+        }
+        val namesMap = HashMap<String, String>(256)
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} IS NOT NULL AND " +
+            "${ContactsContract.CommonDataKinds.Phone.NUMBER} IS NOT NULL"
+        try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                selection,
+                null,
+                null
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                if (nameIdx < 0 || numIdx < 0) return emptyMap()
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameIdx)?.trim().orEmpty()
+                    if (name.isEmpty()) continue
+                    val number = cursor.getString(numIdx).orEmpty()
+                    if (number.isEmpty()) continue
+                    val key = SmsCategorizer.normalizeThreadKey(number)
+                    if (key != "UNKNOWN" && !namesMap.containsKey(key)) {
+                        namesMap[key] = name
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            return cachedContactNames ?: emptyMap()
+        }
+        cachedContactNames = namesMap
+        lastContactsLoadAtMs = now
+        return namesMap
+    }
+
+    private data class MmsHeader(
+        val id: Long,
+        val timestampMillis: Long,
+        val isOutgoing: Boolean,
+        val isRead: Boolean,
+        val subject: String
+    )
 
     private fun loadMmsMessages(
         maxItems: Int,
-        canReadContacts: Boolean,
-        resolvedNames: MutableMap<String, String>,
         outMessages: MutableList<SmsMessageItem>
     ) {
+        val headers = ArrayList<MmsHeader>(minOf(maxItems, 64))
         val mmsProjection = arrayOf(
             Telephony.Mms._ID,
             Telephony.Mms.DATE,
@@ -196,52 +287,126 @@ class DeviceSmsDataSource(private val context: Context) {
                 val boxIdx = cursor.getColumnIndexOrThrow(Telephony.Mms.MESSAGE_BOX)
                 val subIdx = cursor.getColumnIndex(Telephony.Mms.SUBJECT)
 
-                var count = 0
-                while (cursor.moveToNext() && count < maxItems) {
-                    val mmsId = cursor.getLong(idIdx)
+                while (cursor.moveToNext() && headers.size < maxItems) {
                     val msgBox = cursor.getInt(boxIdx)
                     if (msgBox == Telephony.Mms.MESSAGE_BOX_DRAFTS) continue
-
+                    val mmsId = cursor.getLong(idIdx)
                     val isOutgoing = msgBox == Telephony.Mms.MESSAGE_BOX_SENT ||
                         msgBox == Telephony.Mms.MESSAGE_BOX_OUTBOX
                     val rawDate = cursor.getLong(dateIdx).coerceAtLeast(0L)
                     val timestampMillis = if (rawDate in 1L..99_999_999_999L) rawDate * 1000L else rawDate
                     val isRead = cursor.getInt(readIdx) == 1
                     val subject = if (subIdx >= 0) cursor.getString(subIdx).orEmpty().trim() else ""
-
-                    val rawAddr = resolveMmsAddress(mmsId, isOutgoing) ?: continue
-                    val address = SmsCategorizer.sanitizeAddress(rawAddr).ifEmpty { "Unknown" }
-                    val body = resolveMmsText(mmsId, subject)
-                    if (body.isEmpty()) continue
-
-                    val threadKey = SmsCategorizer.normalizeThreadKey(address)
-                    val result = SmsCategorizer.categorize(address, body)
-
-                    if (canReadContacts && !resolvedNames.containsKey(threadKey) && SmsCategorizer.isDialablePhoneNumber(address)) {
-                        resolveContactName(address)?.let { resolvedNames[threadKey] = it }
-                    }
-
-                    outMessages.add(
-                        SmsMessageItem(
-                            id = "mms_$mmsId",
-                            threadKey = threadKey,
-                            address = address,
-                            body = body,
-                            timestampMillis = timestampMillis,
-                            isOutgoing = isOutgoing,
-                            isRead = isRead || isOutgoing,
-                            autoCategory = result.category,
-                            extractedOtp = result.extractedOtp,
-                            parsedTransaction = result.parsedTransaction
-                        )
-                    )
-                    count++
+                    headers.add(MmsHeader(mmsId, timestampMillis, isOutgoing, isRead, subject))
                 }
             }
         } catch (_: SecurityException) {
-            // Ignored
+            return
         } catch (_: Exception) {
-            // MMS table unavailable or non-standard columns
+            return
+        }
+
+        if (headers.isEmpty()) return
+
+        // Batch-fetch text/media parts in chunks instead of 1 ContentResolver IPC per MMS.
+        val partsByMmsId = batchLoadMmsParts(headers)
+
+        for (header in headers) {
+            val body = formatMmsBody(header.subject, partsByMmsId[header.id])
+            if (body.isEmpty()) continue
+            val rawAddr = resolveMmsAddress(header.id, header.isOutgoing) ?: continue
+            val address = SmsCategorizer.sanitizeAddress(rawAddr).ifEmpty { "Unknown" }
+            val threadKey = SmsCategorizer.normalizeThreadKey(address)
+            val result = SmsCategorizer.categorize(address, body)
+
+            outMessages.add(
+                SmsMessageItem(
+                    id = "mms_${header.id}",
+                    threadKey = threadKey,
+                    address = address,
+                    body = body,
+                    timestampMillis = header.timestampMillis,
+                    isOutgoing = header.isOutgoing,
+                    isRead = header.isRead || header.isOutgoing,
+                    autoCategory = result.category,
+                    extractedOtp = result.extractedOtp,
+                    parsedTransaction = result.parsedTransaction
+                )
+            )
+        }
+    }
+
+    private class MmsPartAccumulator {
+        val textParts = mutableListOf<String>()
+        val mediaLabels = linkedSetOf<String>()
+    }
+
+    private fun batchLoadMmsParts(headers: List<MmsHeader>): Map<Long, MmsPartAccumulator> {
+        val result = HashMap<Long, MmsPartAccumulator>(headers.size)
+        val partUri = Uri.parse("content://mms/part")
+        val projection = arrayOf(
+            Telephony.Mms.Part.MSG_ID,
+            Telephony.Mms.Part.CONTENT_TYPE,
+            Telephony.Mms.Part.TEXT
+        )
+
+        headers.chunked(50).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.id.toString() }.toTypedArray()
+            try {
+                context.contentResolver.query(
+                    partUri,
+                    projection,
+                    "${Telephony.Mms.Part.MSG_ID} IN ($placeholders)",
+                    args,
+                    null
+                )?.use { cursor ->
+                    val midIdx = cursor.getColumnIndex(Telephony.Mms.Part.MSG_ID)
+                    val ctIdx = cursor.getColumnIndex(Telephony.Mms.Part.CONTENT_TYPE)
+                    val textIdx = cursor.getColumnIndex(Telephony.Mms.Part.TEXT)
+                    if (midIdx < 0 || ctIdx < 0 || textIdx < 0) return@use
+                    while (cursor.moveToNext()) {
+                        val mmsId = cursor.getLong(midIdx)
+                        val ct = cursor.getString(ctIdx).orEmpty().lowercase()
+                        val acc = result.getOrPut(mmsId) { MmsPartAccumulator() }
+                        when {
+                            ct == "text/plain" -> {
+                                val txt = cursor.getString(textIdx)?.trim().orEmpty()
+                                if (txt.isNotEmpty()) acc.textParts.add(txt)
+                            }
+                            ct == "text/html" -> {
+                                val rawHtml = cursor.getString(textIdx)?.trim().orEmpty()
+                                if (rawHtml.isNotEmpty()) {
+                                    val plain = Html.fromHtml(rawHtml, Html.FROM_HTML_MODE_COMPACT).toString().trim()
+                                    if (plain.isNotEmpty()) acc.textParts.add(plain)
+                                }
+                            }
+                            ct.startsWith("image/") -> acc.mediaLabels.add("[Photo]")
+                            ct.startsWith("video/") -> acc.mediaLabels.add("[Video]")
+                            ct.startsWith("audio/") -> acc.mediaLabels.add("[Audio]")
+                            ct == "text/x-vcard" || ct == "text/vcard" -> acc.mediaLabels.add("[Contact card]")
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Continue with subject fallback
+            }
+        }
+        return result
+    }
+
+    private fun formatMmsBody(subject: String, parts: MmsPartAccumulator?): String {
+        val combinedText = parts?.textParts?.joinToString("\n")?.trim().orEmpty()
+        val mediaTag = parts?.mediaLabels?.joinToString(" ").orEmpty()
+        return when {
+            combinedText.isNotEmpty() && subject.isNotEmpty() && mediaTag.isNotEmpty() -> "$subject\n$mediaTag $combinedText"
+            combinedText.isNotEmpty() && subject.isNotEmpty() -> "$subject\n$combinedText"
+            combinedText.isNotEmpty() && mediaTag.isNotEmpty() -> "$mediaTag $combinedText"
+            combinedText.isNotEmpty() -> combinedText
+            subject.isNotEmpty() && mediaTag.isNotEmpty() -> "$subject\n$mediaTag"
+            subject.isNotEmpty() -> subject
+            mediaTag.isNotEmpty() -> mediaTag
+            else -> ""
         }
     }
 
@@ -266,84 +431,6 @@ class DeviceSmsDataSource(private val context: Context) {
             return null
         }
         return fallback
-    }
-
-    private fun resolveMmsText(mmsId: Long, subject: String): String {
-        val partUri = Uri.parse("content://mms/part")
-        val projection = arrayOf(Telephony.Mms.Part.CONTENT_TYPE, Telephony.Mms.Part.TEXT)
-        val textParts = mutableListOf<String>()
-        val mediaLabels = linkedSetOf<String>()
-        try {
-            context.contentResolver.query(
-                partUri,
-                projection,
-                "${Telephony.Mms.Part.MSG_ID} = ?",
-                arrayOf(mmsId.toString()),
-                null
-            )?.use { cursor ->
-                val ctIdx = cursor.getColumnIndexOrThrow(Telephony.Mms.Part.CONTENT_TYPE)
-                val textIdx = cursor.getColumnIndexOrThrow(Telephony.Mms.Part.TEXT)
-                while (cursor.moveToNext()) {
-                    val ct = cursor.getString(ctIdx).orEmpty().lowercase()
-                    when {
-                        ct == "text/plain" -> {
-                            val txt = cursor.getString(textIdx)?.trim().orEmpty()
-                            if (txt.isNotEmpty()) textParts.add(txt)
-                        }
-                        ct == "text/html" -> {
-                            val rawHtml = cursor.getString(textIdx)?.trim().orEmpty()
-                            if (rawHtml.isNotEmpty()) {
-                                val plain = Html.fromHtml(rawHtml, Html.FROM_HTML_MODE_COMPACT).toString().trim()
-                                if (plain.isNotEmpty()) textParts.add(plain)
-                            }
-                        }
-                        ct.startsWith("image/") -> mediaLabels.add("[Photo]")
-                        ct.startsWith("video/") -> mediaLabels.add("[Video]")
-                        ct.startsWith("audio/") -> mediaLabels.add("[Audio]")
-                        ct == "text/x-vcard" || ct == "text/vcard" -> mediaLabels.add("[Contact card]")
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Fall through to subject
-        }
-        val combinedText = textParts.joinToString("\n").trim()
-        val mediaTag = mediaLabels.joinToString(" ")
-        return when {
-            combinedText.isNotEmpty() && subject.isNotEmpty() && mediaTag.isNotEmpty() -> "$subject\n$mediaTag $combinedText"
-            combinedText.isNotEmpty() && subject.isNotEmpty() -> "$subject\n$combinedText"
-            combinedText.isNotEmpty() && mediaTag.isNotEmpty() -> "$mediaTag $combinedText"
-            combinedText.isNotEmpty() -> combinedText
-            subject.isNotEmpty() && mediaTag.isNotEmpty() -> "$subject\n$mediaTag"
-            subject.isNotEmpty() -> subject
-            mediaTag.isNotEmpty() -> mediaTag
-            else -> ""
-        }
-    }
-
-    private fun resolveContactName(phoneNumber: String): String? {
-        contactNameCache[phoneNumber]?.let { return it.ifEmpty { null } }
-        if (contactNameCache.size >= MAX_CONTACT_CACHE_SIZE) {
-            contactNameCache.clear()
-        }
-        val uri = Uri.withAppendedPath(
-            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-            Uri.encode(phoneNumber)
-        )
-        val projection = arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME)
-        val name = try {
-            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    cursor.getString(0)
-                } else {
-                    null
-                }
-            }
-        } catch (_: Exception) {
-            null
-        }
-        contactNameCache[phoneNumber] = name.orEmpty()
-        return name
     }
 
     suspend fun loadContactSuggestions(query: String): List<ContactSuggestion> =
@@ -483,7 +570,10 @@ class DeviceSmsDataSource(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_CONTACT_CACHE_SIZE = 1000
+        private const val DEFAULT_SMS_LIMIT = 1200
+        private const val DEFAULT_MMS_LIMIT = 60
+        private const val INITIAL_FAST_BATCH_SIZE = 40
+        private const val CONTACTS_CACHE_TTL_MS = 60_000L
         private const val MAX_CONTACT_QUERY_LENGTH = 64
     }
 }

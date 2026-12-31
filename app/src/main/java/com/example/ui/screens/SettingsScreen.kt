@@ -29,21 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.Label
-import androidx.compose.material.icons.rounded.MarkChatUnread
-import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Sms
-import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +60,7 @@ import com.example.R
 import com.example.data.model.DataSourceMode
 import com.example.data.model.MessageCategory
 import com.example.ui.MessagesUiState
+import com.example.ui.components.AppIcons
 import com.example.ui.components.colors
 import com.example.ui.components.icon
 
@@ -183,7 +171,7 @@ fun SettingsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.GridView,
+                                    imageVector = AppIcons.GridView,
                                     contentDescription = null,
                                     tint = if (settings.viewByCategory) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -260,7 +248,7 @@ fun SettingsScreen(
                 ) {
                     Column {
                         ClickableSettingRow(
-                            icon = Icons.Rounded.Tab,
+                            icon = AppIcons.Tab,
                             title = stringResource(R.string.setting_primary_category),
                             subtitle = "Opens on \"${settings.primaryCategory.displayName}\" tab",
                             testTag = "setting_primary_category",
@@ -268,7 +256,7 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         SwitchSettingRow(
-                            icon = Icons.Rounded.AutoDelete,
+                            icon = AppIcons.AutoDelete,
                             title = stringResource(R.string.setting_auto_delete_otp),
                             subtitle = stringResource(R.string.setting_auto_delete_otp_desc),
                             checked = settings.autoDeleteExpiredOtps,
@@ -277,7 +265,7 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         SwitchSettingRow(
-                            icon = Icons.Rounded.ContentCopy,
+                            icon = AppIcons.ContentCopy,
                             title = stringResource(R.string.setting_otp_copy_chips),
                             subtitle = stringResource(R.string.setting_otp_copy_chips_desc),
                             checked = settings.showOtpCopyChips,
@@ -286,7 +274,7 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         SwitchSettingRow(
-                            icon = Icons.Rounded.Payments,
+                            icon = AppIcons.Payments,
                             title = stringResource(R.string.setting_amount_pills),
                             subtitle = stringResource(R.string.setting_amount_pills_desc),
                             checked = settings.showTransactionPills,
@@ -295,7 +283,7 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         SwitchSettingRow(
-                            icon = Icons.Rounded.MarkChatUnread,
+                            icon = AppIcons.MarkChatUnread,
                             title = stringResource(R.string.setting_unread_badges),
                             subtitle = stringResource(R.string.setting_unread_badges_desc),
                             checked = settings.showUnreadBadges,
@@ -304,7 +292,7 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         SwitchSettingRow(
-                            icon = Icons.Rounded.Label,
+                            icon = AppIcons.Label,
                             title = stringResource(R.string.setting_category_badges_all),
                             subtitle = stringResource(R.string.setting_category_badges_all_desc),
                             checked = settings.showCategoryTagsInAll,
@@ -325,7 +313,7 @@ fun SettingsScreen(
                 ) {
                     Column {
                         ClickableSettingRow(
-                            icon = if (uiState.isDefaultSmsApp) Icons.Rounded.CheckCircle else Icons.Rounded.Sms,
+                            icon = if (uiState.isDefaultSmsApp) Icons.Rounded.CheckCircle else AppIcons.Sms,
                             title = if (uiState.isDefaultSmsApp) {
                                 stringResource(R.string.default_sms_active_title)
                             } else {
@@ -351,7 +339,7 @@ fun SettingsScreen(
                             DataSourceMode.PERMISSION_REQUIRED -> "Grant SMS access to categorize your real texts"
                         }
                         ClickableSettingRow(
-                            icon = if (uiState.dataSourceMode == DataSourceMode.DEVICE_SMS) Icons.Rounded.CheckCircle else Icons.Rounded.Sms,
+                            icon = if (uiState.dataSourceMode == DataSourceMode.DEVICE_SMS) Icons.Rounded.CheckCircle else AppIcons.Sms,
                             title = statusTitle,
                             subtitle = statusSubtitle,
                             testTag = "setting_sms_source",
@@ -363,7 +351,7 @@ fun SettingsScreen(
                         SettingsDivider()
                         if (uiState.dataSourceMode == DataSourceMode.SAMPLE_PREVIEW) {
                             ClickableSettingRow(
-                                icon = Icons.Rounded.AutoAwesome,
+                                icon = AppIcons.AutoAwesome,
                                 title = "Exit sample preview",
                                 subtitle = "Clear sample messages and return to phone SMS",
                                 testTag = "setting_exit_preview",
@@ -371,7 +359,7 @@ fun SettingsScreen(
                             )
                         } else {
                             ClickableSettingRow(
-                                icon = Icons.Rounded.AutoAwesome,
+                                icon = AppIcons.AutoAwesome,
                                 title = stringResource(R.string.preview_sample_inbox),
                                 subtitle = "Test all 5 category tabs with sample SMS messages",
                                 testTag = "setting_enable_preview",
@@ -393,7 +381,7 @@ fun SettingsScreen(
                         )
                         SettingsDivider()
                         ClickableSettingRow(
-                            icon = Icons.Rounded.RestartAlt,
+                            icon = AppIcons.RestartAlt,
                             title = stringResource(R.string.reset_rules),
                             subtitle = "Revert manually moved senders back to auto-categorization",
                             testTag = "setting_reset_rules",
@@ -421,7 +409,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Sms,
+                                imageVector = AppIcons.Sms,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
@@ -456,7 +444,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.HelpOutline,
+                                imageVector = AppIcons.HelpOutline,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
@@ -474,7 +462,7 @@ fun SettingsScreen(
                                 )
                             }
                             Icon(
-                                imageVector = if (guideExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                imageVector = if (guideExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                 contentDescription = if (guideExpanded) "Collapse" else "Expand",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )

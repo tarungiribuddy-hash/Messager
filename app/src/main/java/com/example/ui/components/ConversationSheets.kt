@@ -16,15 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileMove
-import androidx.compose.material.icons.rounded.MarkEmailRead
-import androidx.compose.material.icons.rounded.MarkEmailUnread
-import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -118,7 +110,7 @@ fun ThreadActionsSheet(
 
             if (thread.latestOtp != null) {
                 SheetActionRow(
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = AppIcons.ContentCopy,
                     label = "Copy OTP (${thread.latestOtp})",
                     testTag = "sheet_copy_otp",
                     onClick = {
@@ -128,7 +120,7 @@ fun ThreadActionsSheet(
                 )
             }
             SheetActionRow(
-                icon = Icons.Rounded.DriveFileMove,
+                icon = AppIcons.DriveFileMove,
                 label = stringResource(R.string.action_move_category),
                 testTag = "sheet_move_category",
                 onClick = {
@@ -137,7 +129,7 @@ fun ThreadActionsSheet(
                 }
             )
             SheetActionRow(
-                icon = Icons.Rounded.PushPin,
+                icon = AppIcons.PushPin,
                 label = stringResource(if (thread.isPinned) R.string.action_unpin else R.string.action_pin),
                 testTag = "sheet_pin",
                 onClick = {
@@ -146,7 +138,7 @@ fun ThreadActionsSheet(
                 }
             )
             SheetActionRow(
-                icon = if (thread.isUnread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
+                icon = if (thread.isUnread) AppIcons.MarkEmailRead else AppIcons.MarkEmailUnread,
                 label = stringResource(if (thread.isUnread) R.string.action_mark_read else R.string.action_mark_unread),
                 testTag = "sheet_read_toggle",
                 onClick = {
@@ -155,7 +147,7 @@ fun ThreadActionsSheet(
                 }
             )
             SheetActionRow(
-                icon = if (thread.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                icon = if (thread.isArchived) AppIcons.Unarchive else AppIcons.Archive,
                 label = stringResource(if (thread.isArchived) R.string.action_unarchive else R.string.action_archive),
                 testTag = "sheet_archive",
                 onClick = {
@@ -164,7 +156,7 @@ fun ThreadActionsSheet(
                 }
             )
             SheetActionRow(
-                icon = Icons.Rounded.DeleteOutline,
+                icon = AppIcons.DeleteOutline,
                 label = stringResource(R.string.action_delete),
                 testTag = "sheet_delete",
                 isDestructive = true,

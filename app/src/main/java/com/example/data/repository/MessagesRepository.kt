@@ -11,32 +11,59 @@ import com.example.data.model.OrganizationSettings
 import com.example.data.model.SmsMessageItem
 import com.example.data.model.SmsThread
 import com.example.data.source.DeviceSmsDataSource
+import com.example.data.source.InboxSnapshotCache
 import com.example.data.source.SampleInboxData
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class MessagesRepository(
     private val deviceSmsDataSource: DeviceSmsDataSource,
     private val threadMetaDao: ThreadMetaDao,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val snapshotCache: InboxSnapshotCache? = null
 ) {
     private val metaMutex = Mutex()
+    private val refreshMutex = Mutex()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rawMessagesFlow = MutableStateFlow<List<SmsMessageItem>>(emptyList())
     private val contactNamesFlow = MutableStateFlow<Map<String, String>>(emptyMap())
-    private val dataSourceModeFlow = MutableStateFlow(DataSourceMode.PERMISSION_REQUIRED)
-    private val isDefaultSmsAppFlow = MutableStateFlow(deviceSmsDataSource.isDefaultSmsApp())
+    private val dataSourceModeFlow = MutableStateFlow(
+        if (deviceSmsDataSource.hasReadSmsPermission()) DataSourceMode.DEVICE_SMS
+        else DataSourceMode.PERMISSION_REQUIRED
+    )
+    private val isDefaultSmsAppFlow = MutableStateFlow(false)
+    private val isInitialLoadingFlow = MutableStateFlow(deviceSmsDataSource.hasReadSmsPermission())
+
+    @Volatile
+    private var lastRefreshCompletedAtMs: Long = 0L
+
+    @Volatile
+    private var hasCompletedInitialRefresh: Boolean = false
 
     val settingsFlow: Flow<OrganizationSettings> = settingsDataStore.settingsFlow
     val dataSourceMode: Flow<DataSourceMode> = dataSourceModeFlow
     val isDefaultSmsApp: Flow<Boolean> = isDefaultSmsAppFlow
+    val isInitialLoading: Flow<Boolean> = isInitialLoadingFlow
 
     fun observeDeviceSmsChanges(): Flow<Unit> = deviceSmsDataSource.observeSmsChanges()
+
+    suspend fun refreshDefaultSmsStatusAsync() {
+        isDefaultSmsAppFlow.value = withContext(Dispatchers.IO) {
+            deviceSmsDataSource.isDefaultSmsApp()
+        }
+    }
 
     fun refreshDefaultSmsStatus() {
         isDefaultSmsAppFlow.value = deviceSmsDataSource.isDefaultSmsApp()
@@ -54,40 +81,80 @@ class MessagesRepository(
             metaMap = metaList.associateBy { it.threadKey },
             autoDeleteExpiredOtps = settings.autoDeleteExpiredOtps
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
-    suspend fun refreshSource() {
-        refreshDefaultSmsStatus()
-        val settings = settingsDataStore.settingsFlow.first()
-        when {
-            deviceSmsDataSource.hasReadSmsPermission() && !settings.samplePreviewActive -> {
-                val (msgs, names) = deviceSmsDataSource.loadDeviceMessages()
-                rawMessagesFlow.value = msgs
-                contactNamesFlow.value = names
-                dataSourceModeFlow.value = DataSourceMode.DEVICE_SMS
+    suspend fun refreshSource(force: Boolean = false) {
+        if (!force && hasCompletedInitialRefresh &&
+            (System.currentTimeMillis() - lastRefreshCompletedAtMs) < REFRESH_COALESCE_WINDOW_MS
+        ) {
+            return
+        }
+        refreshMutex.withLock {
+            if (!force && hasCompletedInitialRefresh &&
+                (System.currentTimeMillis() - lastRefreshCompletedAtMs) < REFRESH_COALESCE_WINDOW_MS
+            ) {
+                return
             }
-            settings.samplePreviewActive -> {
-                if (rawMessagesFlow.value.isEmpty() || dataSourceModeFlow.value != DataSourceMode.SAMPLE_PREVIEW) {
-                    val (msgs, names) = SampleInboxData.buildMessages()
+
+            // Check default SMS role in parallel without blocking initial message paint.
+            bgScope.launch { refreshDefaultSmsStatusAsync() }
+
+            val hasSmsPerm = deviceSmsDataSource.hasReadSmsPermission()
+            // Emit cached snapshot immediately (<5ms) before Telephony/DataStore IPC completes.
+            if (hasSmsPerm && rawMessagesFlow.value.isEmpty() && snapshotCache != null) {
+                val cached = snapshotCache.loadSnapshot()
+                if (cached != null && cached.first.isNotEmpty()) {
+                    rawMessagesFlow.value = cached.first
+                    contactNamesFlow.value = cached.second
+                    dataSourceModeFlow.value = DataSourceMode.DEVICE_SMS
+                    isInitialLoadingFlow.value = false
+                }
+            }
+
+            val settings = settingsDataStore.settingsFlow.first()
+            when {
+                hasSmsPerm && !settings.samplePreviewActive -> {
+                    val (msgs, names) = deviceSmsDataSource.loadDeviceMessagesProgressive { fastMsgs, fastNames ->
+                        if (fastMsgs.isNotEmpty()) {
+                            rawMessagesFlow.value = fastMsgs
+                            contactNamesFlow.value = fastNames
+                            dataSourceModeFlow.value = DataSourceMode.DEVICE_SMS
+                            isInitialLoadingFlow.value = false
+                        }
+                    }
                     rawMessagesFlow.value = msgs
                     contactNamesFlow.value = names
+                    dataSourceModeFlow.value = DataSourceMode.DEVICE_SMS
+                    isInitialLoadingFlow.value = false
+                    if (msgs.isNotEmpty() && snapshotCache != null) {
+                        bgScope.launch { snapshotCache.saveSnapshot(msgs, names) }
+                    }
                 }
-                dataSourceModeFlow.value = DataSourceMode.SAMPLE_PREVIEW
+                settings.samplePreviewActive -> {
+                    if (rawMessagesFlow.value.isEmpty() || dataSourceModeFlow.value != DataSourceMode.SAMPLE_PREVIEW) {
+                        val (msgs, names) = SampleInboxData.buildMessages()
+                        rawMessagesFlow.value = msgs
+                        contactNamesFlow.value = names
+                    }
+                    dataSourceModeFlow.value = DataSourceMode.SAMPLE_PREVIEW
+                    isInitialLoadingFlow.value = false
+                }
+                else -> {
+                    rawMessagesFlow.value = emptyList()
+                    contactNamesFlow.value = emptyMap()
+                    dataSourceModeFlow.value = DataSourceMode.PERMISSION_REQUIRED
+                    isInitialLoadingFlow.value = false
+                    snapshotCache?.clear()
+                }
             }
-            else -> {
-                rawMessagesFlow.value = emptyList()
-                contactNamesFlow.value = emptyMap()
-                dataSourceModeFlow.value = DataSourceMode.PERMISSION_REQUIRED
-            }
+            hasCompletedInitialRefresh = true
+            lastRefreshCompletedAtMs = System.currentTimeMillis()
         }
     }
 
     suspend fun onSmsPermissionGranted() {
         settingsDataStore.setSamplePreviewActive(false)
-        val (msgs, names) = deviceSmsDataSource.loadDeviceMessages()
-        rawMessagesFlow.value = msgs
-        contactNamesFlow.value = names
-        dataSourceModeFlow.value = DataSourceMode.DEVICE_SMS
+        refreshSource(force = true)
     }
 
     suspend fun enableSamplePreview() {
@@ -96,12 +163,13 @@ class MessagesRepository(
         rawMessagesFlow.value = msgs
         contactNamesFlow.value = names
         dataSourceModeFlow.value = DataSourceMode.SAMPLE_PREVIEW
+        isInitialLoadingFlow.value = false
     }
 
     suspend fun exitSamplePreview() {
         settingsDataStore.setSamplePreviewActive(false)
         threadMetaDao.unhideAll()
-        refreshSource()
+        refreshSource(force = true)
     }
 
     fun hasReadSmsPermission(): Boolean = deviceSmsDataSource.hasReadSmsPermission()
@@ -303,7 +371,11 @@ class MessagesRepository(
                 }
                 if (visibleMessages.isEmpty()) return@mapNotNull null
 
-                val sorted = visibleMessages.sortedByDescending { it.timestampMillis }
+                val sorted = if (visibleMessages.size > 1) {
+                    visibleMessages.sortedByDescending { it.timestampMillis }
+                } else {
+                    visibleMessages
+                }
                 val latest = sorted.firstOrNull() ?: return@mapNotNull null
 
                 // Determine auto category using latest incoming message first, then overall latest
@@ -340,7 +412,7 @@ class MessagesRepository(
                     category = effectiveCategory,
                     autoCategory = autoCategory,
                     isCustomCategory = customCategory != null,
-                    messages = sorted.reversed(),
+                    messages = if (sorted.size > 1) sorted.reversed() else sorted,
                     latestMessage = latest,
                     unreadCount = unreadCount,
                     isPinned = meta?.isPinned == true,
@@ -355,5 +427,9 @@ class MessagesRepository(
                 compareByDescending<SmsThread> { it.isPinned }
                     .thenByDescending { it.lastTimestampMillis }
             )
+    }
+
+    companion object {
+        private const val REFRESH_COALESCE_WINDOW_MS = 1_200L
     }
 }

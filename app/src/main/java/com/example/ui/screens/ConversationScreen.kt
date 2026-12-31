@@ -40,11 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Password
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +74,7 @@ import com.example.R
 import com.example.data.model.MessageCategory
 import com.example.data.model.SmsMessageItem
 import com.example.data.model.SmsThread
+import com.example.ui.components.AppIcons
 import com.example.ui.components.MoveCategorySheet
 import com.example.ui.components.ThreadActionsSheet
 import com.example.ui.components.colors
@@ -171,7 +168,7 @@ fun ConversationScreen(
                                 modifier = Modifier.testTag("bubble_selection_select_all")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SelectAll,
+                                    imageVector = AppIcons.SelectAll,
                                     contentDescription = "Select all messages",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -189,7 +186,7 @@ fun ConversationScreen(
                                 modifier = Modifier.testTag("bubble_selection_copy")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
+                                    imageVector = AppIcons.ContentCopy,
                                     contentDescription = "Copy selected messages",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -294,7 +291,7 @@ fun ConversationScreen(
                                                     color = categoryColors.foreground
                                                 )
                                                 Icon(
-                                                    imageVector = Icons.Rounded.DriveFileMove,
+                                                    imageVector = AppIcons.DriveFileMove,
                                                     contentDescription = "Change category",
                                                     tint = categoryColors.foreground,
                                                     modifier = Modifier.size(11.dp)
@@ -387,7 +384,7 @@ fun ConversationScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Password,
+                                imageVector = AppIcons.Password,
                                 contentDescription = null,
                                 tint = categoryColors.foreground,
                                 modifier = Modifier.size(22.dp)
@@ -420,7 +417,7 @@ fun ConversationScreen(
                             modifier = Modifier.testTag("conversation_copy_otp_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
+                                imageVector = AppIcons.ContentCopy,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -608,7 +605,7 @@ private fun MessageBubble(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
+                                imageVector = AppIcons.ContentCopy,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(13.dp)

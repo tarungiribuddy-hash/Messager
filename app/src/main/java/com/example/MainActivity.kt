@@ -33,8 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -64,6 +62,7 @@ import androidx.navigation.navArgument
 import com.example.data.categorizer.SmsCategorizer
 import com.example.ui.MessagesUiState
 import com.example.ui.MessagesViewModel
+import com.example.ui.components.AppIcons
 import com.example.ui.screens.ComposeMessageScreen
 import com.example.ui.screens.ConversationScreen
 import com.example.ui.screens.InboxScreen
@@ -124,11 +123,13 @@ class MainActivity : ComponentActivity() {
 
     private var appViewModel: MessagesViewModel? = null
     private var pendingPrefill by mutableStateOf<IncomingSmsPrefill?>(null)
+    private var skipInitialResumeRefresh = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pendingPrefill = parseSafeSmsIntent(intent)
+        skipInitialResumeRefresh = true
 
         val repository = (application as MessagesApp).container.messagesRepository
         val factory = MessagesViewModel.Factory(repository)
@@ -154,7 +155,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        appViewModel?.refreshInbox(showToast = false)
+        if (skipInitialResumeRefresh) {
+            skipInitialResumeRefresh = false
+            return
+        }
+        appViewModel?.refreshInbox(showToast = false, force = false)
     }
 }
 
@@ -500,7 +505,7 @@ private fun EmptyDetailPane(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Forum,
+                    imageVector = AppIcons.Forum,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(34.dp)

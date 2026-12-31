@@ -1,11 +1,26 @@
 package com.example.util
 
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 object TimeFormatters {
+
+    private const val DAY_MILLIS = 86_400_000L
+
+    private val timeFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("h:mm a", Locale.getDefault())
+    }
+    private val weekdayFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("EEE", Locale.getDefault())
+    }
+    private val monthDayFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("d MMM", Locale.getDefault())
+    }
+    private val dividerFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("EEE, d MMM", Locale.getDefault())
+    }
 
     fun formatRelative(timestampMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
         val diff = (nowMillis - timestampMillis).coerceAtLeast(0L)
@@ -15,20 +30,32 @@ object TimeFormatters {
         return when {
             minutes < 1 -> "Now"
             minutes < 60 -> "${minutes}m"
-            isSameDay(timestampMillis, nowMillis) -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(timestampMillis))
-            isYesterday(timestampMillis, nowMillis) -> "Yesterday"
-            hours < 24 * 6 -> SimpleDateFormat("EEE", Locale.getDefault()).format(Date(timestampMillis))
-            else -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(timestampMillis))
+            else -> {
+                val tz = TimeZone.getDefault()
+                val targetDay = localEpochDay(timestampMillis, tz)
+                val today = localEpochDay(nowMillis, tz)
+                when {
+                    targetDay == today -> timeFormat.get()!!.format(Date(timestampMillis))
+                    targetDay == today - 1L -> "Yesterday"
+                    hours < 24 * 6 -> weekdayFormat.get()!!.format(Date(timestampMillis))
+                    else -> monthDayFormat.get()!!.format(Date(timestampMillis))
+                }
+            }
         }
     }
 
     fun formatMessageTime(timestampMillis: Long): String =
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(timestampMillis))
+        timeFormat.get()!!.format(Date(timestampMillis))
 
-    fun formatDateDivider(timestampMillis: Long, nowMillis: Long = System.currentTimeMillis()): String = when {
-        isSameDay(timestampMillis, nowMillis) -> "Today"
-        isYesterday(timestampMillis, nowMillis) -> "Yesterday"
-        else -> SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date(timestampMillis))
+    fun formatDateDivider(timestampMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        val tz = TimeZone.getDefault()
+        val targetDay = localEpochDay(timestampMillis, tz)
+        val today = localEpochDay(nowMillis, tz)
+        return when {
+            targetDay == today -> "Today"
+            targetDay == today - 1L -> "Yesterday"
+            else -> dividerFormat.get()!!.format(Date(timestampMillis))
+        }
     }
 
     fun formatCurrencyTotal(symbol: String, value: Double): String {
@@ -40,20 +67,6 @@ object TimeFormatters {
         return "$symbol$formatted"
     }
 
-    private fun isSameDay(a: Long, b: Long): Boolean {
-        val ca = Calendar.getInstance().apply { timeInMillis = a }
-        val cb = Calendar.getInstance().apply { timeInMillis = b }
-        return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) &&
-            ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR)
-    }
-
-    private fun isYesterday(ts: Long, now: Long): Boolean {
-        val yesterday = Calendar.getInstance().apply {
-            timeInMillis = now
-            add(Calendar.DAY_OF_YEAR, -1)
-        }
-        val target = Calendar.getInstance().apply { timeInMillis = ts }
-        return target.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) &&
-            target.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR)
-    }
+    private fun localEpochDay(timestampMillis: Long, tz: TimeZone): Long =
+        Math.floorDiv(timestampMillis + tz.getOffset(timestampMillis), DAY_MILLIS)
 }

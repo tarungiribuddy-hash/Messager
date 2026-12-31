@@ -4,11 +4,5 @@ import android.app.Application
 import com.example.di.AppContainer
 
 class MessagesApp : Application() {
-    lateinit var container: AppContainer
-        private set
-
-    override fun onCreate() {
-        super.onCreate()
-        container = AppContainer(this)
-    }
+    val container: AppContainer by lazy(LazyThreadSafetyMode.NONE) { AppContainer(this) }
 }

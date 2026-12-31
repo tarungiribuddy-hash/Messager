@@ -1,17 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.LocalOffer
-import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.Password
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -42,18 +32,20 @@ fun MessageCategory.colors(): CategoryColors {
 }
 
 fun MessageCategory.icon(selected: Boolean = true): ImageVector = when (this) {
-    MessageCategory.ALL -> if (selected) Icons.Rounded.Forum else Icons.Outlined.Forum
-    MessageCategory.PERSONAL -> if (selected) Icons.Rounded.Person else Icons.Outlined.PersonOutline
-    MessageCategory.TRANSACTIONS -> if (selected) Icons.Rounded.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet
-    MessageCategory.OTPS -> if (selected) Icons.Rounded.Password else Icons.Outlined.Password
-    MessageCategory.OFFERS -> if (selected) Icons.Rounded.LocalOffer else Icons.Outlined.LocalOffer
-    MessageCategory.UPDATES -> if (selected) Icons.Rounded.Notifications else Icons.Outlined.NotificationsNone
+    MessageCategory.ALL -> if (selected) AppIcons.Forum else AppIcons.ForumOutlined
+    MessageCategory.PERSONAL -> if (selected) Icons.Rounded.Person else AppIcons.PersonOutline
+    MessageCategory.TRANSACTIONS -> if (selected) AppIcons.AccountBalanceWallet else AppIcons.AccountBalanceWalletOutlined
+    MessageCategory.OTPS -> AppIcons.Password
+    MessageCategory.OFFERS -> if (selected) AppIcons.LocalOffer else AppIcons.LocalOfferOutlined
+    MessageCategory.UPDATES -> if (selected) Icons.Rounded.Notifications else AppIcons.NotificationsNone
 }
+
+private val WHITESPACE_SPLIT_PATTERN = Regex("\\s+")
 
 fun initialsFor(name: String): String {
     val clean = name.trim()
     if (clean.isEmpty()) return "?"
-    val parts = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val parts = clean.split(WHITESPACE_SPLIT_PATTERN).filter { it.isNotEmpty() }
     return when {
         parts.size >= 2 && parts[0].first().isLetter() && parts[1].first().isLetter() ->
             "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"

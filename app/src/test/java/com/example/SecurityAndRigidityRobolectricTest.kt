@@ -377,4 +377,137 @@ class SecurityAndRigidityRobolectricTest {
             settingsBackBounds.top >= expectedMinTopDp
         )
     }
+
+    @Test
+    fun `progressive sms loader emits initial fast batch and coalesces rapid refreshes`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(
+            Manifest.permission.READ_SMS,
+            Manifest.permission.READ_CONTACTS
+        )
+
+        val smsProvider = org.robolectric.Robolectric.buildContentProvider(FakeSmsContentProvider::class.java)
+            .create("sms")
+        org.robolectric.Shadows.shadowOf(app.contentResolver)
+        assertNotNull(smsProvider)
+
+        val ds = DeviceSmsDataSource(context)
+        val callbackBatches = mutableListOf<Int>()
+        val (fullMsgs, _) = ds.loadDeviceMessagesProgressive(
+            limit = 200,
+            initialBatchSize = 25
+        ) { batch, _ ->
+            callbackBatches.add(batch.size)
+        }
+        assertEquals(120, fullMsgs.size)
+        assertEquals(listOf(25), callbackBatches)
+
+        // Rapid non-forced refresh right after initial refresh should coalesce without throwing
+        repository.refreshSource(force = true)
+        val start = System.nanoTime()
+        repository.refreshSource(force = false)
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+        assertTrue("Coalesced refresh should return immediately (<100ms), took ${elapsedMs}ms", elapsedMs < 100L)
+    }
+
+    class FakeSmsContentProvider : android.content.ContentProvider() {
+        override fun onCreate(): Boolean = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): android.database.Cursor {
+            val cols = projection ?: arrayOf("_id", "address", "body", "date", "read", "type")
+            val cursor = android.database.MatrixCursor(cols)
+            if (uri == android.provider.Telephony.Sms.CONTENT_URI) {
+                val baseTime = 1_700_000_000_000L
+                for (i in 1..120) {
+                    val row = Array<Any?>(cols.size) { idx ->
+                        when (cols[idx]) {
+                            android.provider.Telephony.Sms._ID -> i.toLong()
+                            android.provider.Telephony.Sms.ADDRESS -> "+9198201122${i % 10}${i / 10}"
+                            android.provider.Telephony.Sms.BODY -> "Message #$i from friend"
+                            android.provider.Telephony.Sms.DATE -> baseTime + i * 1000L
+                            android.provider.Telephony.Sms.READ -> 1
+                            android.provider.Telephony.Sms.TYPE -> android.provider.Telephony.Sms.MESSAGE_TYPE_INBOX
+                            else -> null
+                        }
+                    }
+                    cursor.addRow(row)
+                }
+            }
+            return cursor
+        }
+
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        override fun update(uri: Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    }
+
+    @Test
+    fun `inbox snapshot cache round-trips messages and ignores corrupted files`() = runBlocking {
+        val tempDir = java.io.File(context.cacheDir, "snapshot_test_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val cache = com.example.data.source.InboxSnapshotCache(tempDir)
+            val msgs = listOf(
+                SmsMessageItem(
+                    id = "sms_1",
+                    threadKey = "9820112233",
+                    address = "+919820112233",
+                    body = "Hey, dinner at 8?",
+                    timestampMillis = 1_700_000_000_000L,
+                    isOutgoing = false,
+                    isRead = false,
+                    autoCategory = MessageCategory.PERSONAL
+                ),
+                SmsMessageItem(
+                    id = "sms_2",
+                    threadKey = "VM-HDFCBK",
+                    address = "VM-HDFCBK",
+                    body = "Your OTP is 482910",
+                    timestampMillis = 1_700_000_050_000L,
+                    isOutgoing = false,
+                    isRead = true,
+                    autoCategory = MessageCategory.OTPS,
+                    extractedOtp = "482910"
+                ),
+                SmsMessageItem(
+                    id = "sms_3",
+                    threadKey = "AX-ICICI",
+                    address = "AX-ICICI",
+                    body = "Rs. 450 debited",
+                    timestampMillis = 1_700_000_100_000L,
+                    isOutgoing = false,
+                    isRead = true,
+                    autoCategory = MessageCategory.TRANSACTIONS,
+                    parsedTransaction = com.example.data.model.ParsedTransaction(
+                        amountDisplay = "-₹450",
+                        numericValue = 450.0,
+                        currencySymbol = "₹",
+                        direction = com.example.data.model.TransactionDirection.DEBIT
+                    )
+                )
+            )
+            val names = mapOf("9820112233" to "Aarav Sharma", "UNUSED" to "Ignored")
+
+            cache.saveSnapshot(msgs, names)
+            val loaded = cache.loadSnapshot()
+            assertNotNull(loaded)
+            assertEquals(3, loaded!!.first.size)
+            assertEquals("482910", loaded.first[1].extractedOtp)
+            assertEquals("-₹450", loaded.first[2].parsedTransaction?.amountDisplay)
+            assertEquals("Aarav Sharma", loaded.second["9820112233"])
+            assertFalse("Unused names should be pruned from snapshot", loaded.second.containsKey("UNUSED"))
+
+            // Corrupt file should safely return null without throwing
+            java.io.File(tempDir, "inbox_snapshot_v1.bin").writeBytes(byteArrayOf(1, 2, 3, 4))
+            assertNull(cache.loadSnapshot())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

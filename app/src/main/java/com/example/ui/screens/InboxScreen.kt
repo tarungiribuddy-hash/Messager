@@ -36,31 +36,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoDelete
-import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.MarkEmailRead
-import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Sms
-import androidx.compose.material.icons.rounded.TrendingDown
-import androidx.compose.material.icons.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -102,6 +83,7 @@ import com.example.data.model.SmsThread
 import com.example.data.model.TransactionDirection
 import com.example.ui.MessagesUiState
 import com.example.ui.TransactionSummary
+import com.example.ui.components.AppIcons
 import com.example.ui.components.MoveCategorySheet
 import com.example.ui.components.ThreadActionsSheet
 import com.example.ui.components.colors
@@ -303,13 +285,21 @@ fun InboxScreen(
                     modifier = Modifier.weight(1f)
                 ) { (category, archived, isSearching) ->
                     if (uiState.visibleThreads.isEmpty()) {
-                        EmptyInboxState(
-                            category = category,
-                            isArchived = archived,
-                            isSearching = isSearching,
-                            onOpenCompose = onOpenCompose,
-                            onPreviewSample = if (uiState.dataSourceMode == DataSourceMode.DEVICE_SMS && uiState.activeThreads.isEmpty()) onEnableSamplePreview else null
-                        )
+                        if (uiState.isInitialLoading &&
+                            !archived &&
+                            !isSearching &&
+                            uiState.dataSourceMode == DataSourceMode.DEVICE_SMS
+                        ) {
+                            InitialInboxLoadingPlaceholder()
+                        } else {
+                            EmptyInboxState(
+                                category = category,
+                                isArchived = archived,
+                                isSearching = isSearching,
+                                onOpenCompose = onOpenCompose,
+                                onPreviewSample = if (uiState.dataSourceMode == DataSourceMode.DEVICE_SMS && uiState.activeThreads.isEmpty()) onEnableSamplePreview else null
+                            )
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier
@@ -451,7 +441,7 @@ private fun SearchPillBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ChatBubble,
+                        imageVector = AppIcons.ChatBubble,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(16.dp)
@@ -511,7 +501,7 @@ private fun SearchPillBar(
                     modifier = Modifier.testTag("open_settings_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = AppIcons.Tune,
                         contentDescription = stringResource(R.string.settings_tooltip),
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -533,7 +523,7 @@ private fun SearchPillBar(
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.settings_title)) },
-                            leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                            leadingIcon = { Icon(AppIcons.Tune, contentDescription = null) },
                             onClick = {
                                 onMenuExpandedChange(false)
                                 onOpenSettings()
@@ -546,7 +536,7 @@ private fun SearchPillBar(
                                     else stringResource(R.string.archive)
                                 )
                             },
-                            leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                            leadingIcon = { Icon(AppIcons.ArchiveOutlined, contentDescription = null) },
                             onClick = {
                                 onMenuExpandedChange(false)
                                 onOpenArchived()
@@ -616,7 +606,7 @@ private fun SelectionTopBar(
                     modifier = Modifier.testTag("selection_copy_otp_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
+                        imageVector = AppIcons.ContentCopy,
                         contentDescription = "Copy OTP",
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -627,7 +617,7 @@ private fun SelectionTopBar(
                 modifier = Modifier.testTag("selection_select_all_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SelectAll,
+                    imageVector = AppIcons.SelectAll,
                     contentDescription = if (allVisibleSelected) "Deselect all" else "Select all",
                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                 )
@@ -666,7 +656,7 @@ private fun SelectionBottomActionBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             SelectionActionItem(
-                icon = Icons.Rounded.DriveFileMove,
+                icon = AppIcons.DriveFileMove,
                 label = "Category",
                 tint = MaterialTheme.colorScheme.primary,
                 testTag = "bulk_move_category_button",
@@ -674,7 +664,7 @@ private fun SelectionBottomActionBar(
                 modifier = Modifier.weight(1f)
             )
             SelectionActionItem(
-                icon = Icons.Rounded.PushPin,
+                icon = AppIcons.PushPin,
                 label = if (anyUnpinned) "Pin" else "Unpin",
                 tint = MaterialTheme.colorScheme.onSurface,
                 testTag = "bulk_pin_button",
@@ -682,7 +672,7 @@ private fun SelectionBottomActionBar(
                 modifier = Modifier.weight(1f)
             )
             SelectionActionItem(
-                icon = if (anyUnread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
+                icon = if (anyUnread) AppIcons.MarkEmailRead else AppIcons.MarkEmailUnread,
                 label = if (anyUnread) "Read" else "Unread",
                 tint = MaterialTheme.colorScheme.onSurface,
                 testTag = "bulk_read_button",
@@ -690,7 +680,7 @@ private fun SelectionBottomActionBar(
                 modifier = Modifier.weight(1f)
             )
             SelectionActionItem(
-                icon = if (showingArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                icon = if (showingArchived) AppIcons.Unarchive else AppIcons.Archive,
                 label = if (showingArchived) "Inbox" else "Archive",
                 tint = MaterialTheme.colorScheme.onSurface,
                 testTag = "bulk_archive_button",
@@ -698,7 +688,7 @@ private fun SelectionBottomActionBar(
                 modifier = Modifier.weight(1f)
             )
             SelectionActionItem(
-                icon = Icons.Rounded.DeleteOutline,
+                icon = AppIcons.DeleteOutline,
                 label = "Delete",
                 tint = MaterialTheme.colorScheme.error,
                 testTag = "bulk_delete_button",
@@ -766,7 +756,7 @@ private fun ArchivedTopBar(
                 .padding(horizontal = 8.dp)
         )
         IconButton(onClick = onOpenSettings) {
-            Icon(Icons.Rounded.Tune, contentDescription = stringResource(R.string.settings_tooltip))
+            Icon(AppIcons.Tune, contentDescription = stringResource(R.string.settings_tooltip))
         }
     }
 }
@@ -790,7 +780,7 @@ private fun SampleModeBanner(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
+                imageVector = AppIcons.AutoAwesome,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(16.dp)
@@ -847,7 +837,7 @@ private fun DefaultSmsPromptBanner(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.Sms,
+                imageVector = AppIcons.Sms,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(18.dp)
@@ -1091,7 +1081,7 @@ private fun ConversationRow(
                 if (thread.isPinned) {
                     Spacer(Modifier.width(4.dp))
                     Icon(
-                        imageVector = Icons.Rounded.PushPin,
+                        imageVector = AppIcons.PushPin,
                         contentDescription = "Pinned",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(14.dp)
@@ -1161,7 +1151,7 @@ private fun ConversationRow(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
+                                    imageVector = AppIcons.ContentCopy,
                                     contentDescription = "Copy OTP",
                                     tint = categoryColors.foreground,
                                     modifier = Modifier.size(14.dp)
@@ -1248,7 +1238,7 @@ private fun ExpiredOtpStrip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.AutoDelete,
+                imageVector = AppIcons.AutoDelete,
                 contentDescription = null,
                 tint = palette.otpFg,
                 modifier = Modifier.size(20.dp)
@@ -1301,7 +1291,7 @@ private fun TransactionSummaryStrip(summary: TransactionSummary) {
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.TrendingDown,
+                        imageVector = AppIcons.TrendingDown,
                         contentDescription = null,
                         tint = palette.debit,
                         modifier = Modifier.size(18.dp)
@@ -1342,7 +1332,7 @@ private fun TransactionSummaryStrip(summary: TransactionSummary) {
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.TrendingUp,
+                        imageVector = AppIcons.TrendingUp,
                         contentDescription = null,
                         tint = palette.credit,
                         modifier = Modifier.size(18.dp)
@@ -1384,7 +1374,7 @@ private fun UnifiedInboxNotice(onTurnOn: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.GridView,
+                imageVector = AppIcons.GridView,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
@@ -1443,7 +1433,7 @@ private fun ConnectSmsHeroCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Sms,
+                        imageVector = AppIcons.Sms,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(24.dp)
@@ -1533,7 +1523,7 @@ private fun ConnectSmsHeroCard(
                         .testTag("preview_sample_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = AppIcons.AutoAwesome,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1555,7 +1545,7 @@ private fun ConnectSmsHeroCard(
                         .testTag("hero_settings_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = AppIcons.Tune,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1665,7 +1655,7 @@ private fun EmptyInboxState(
                 Icon(
                     imageVector = when {
                         isSearching -> Icons.Rounded.Search
-                        isArchived -> Icons.Outlined.Archive
+                        isArchived -> AppIcons.ArchiveOutlined
                         else -> category.icon(false)
                     },
                     contentDescription = null,
@@ -1700,7 +1690,7 @@ private fun EmptyInboxState(
                     onClick = onPreviewSample,
                     modifier = Modifier.testTag("empty_preview_sample_button")
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.preview_sample_inbox))
                 }
@@ -1708,6 +1698,52 @@ private fun EmptyInboxState(
                 Spacer(Modifier.height(6.dp))
                 Button(onClick = onOpenCompose) {
                     Text(stringResource(R.string.start_chat))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InitialInboxLoadingPlaceholder() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        repeat(6) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.45f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.85f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                    )
                 }
             }
         }

@@ -11,6 +11,7 @@ import com.example.data.model.OrganizationSettings
 import com.example.data.model.SmsThread
 import com.example.data.model.TransactionDirection
 import com.example.data.repository.MessagesRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,7 +51,8 @@ data class MessagesUiState(
     val multiSelectedKeys: Set<String> = emptySet(),
     val contactSuggestions: List<ContactSuggestion> = emptyList(),
     val isRefreshing: Boolean = false,
-    val isDefaultSmsApp: Boolean = false
+    val isDefaultSmsApp: Boolean = false,
+    val isInitialLoading: Boolean = false
 )
 
 class MessagesViewModel(
@@ -80,7 +83,8 @@ class MessagesViewModel(
         multiSelectedKeysFlow,
         contactSuggestionsFlow,
         isRefreshingFlow,
-        repository.isDefaultSmsApp
+        repository.isDefaultSmsApp,
+        repository.isInitialLoading
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val mode = values[0] as DataSourceMode
@@ -97,18 +101,38 @@ class MessagesViewModel(
         val contacts = values[8] as List<ContactSuggestion>
         val refreshing = values[9] as Boolean
         val isDefaultSms = values[10] as Boolean
+        val initialLoading = values[11] as Boolean
 
         val effectiveCategory = if (settings.viewByCategory) rawSelectedCategory else MessageCategory.ALL
-        val activeThreads = allThreads.filter { !it.isArchived }
-        val archivedThreads = allThreads.filter { it.isArchived }
+        val activeThreads = ArrayList<SmsThread>(allThreads.size)
+        val archivedThreads = ArrayList<SmsThread>()
+        val unreadCounts = HashMap<MessageCategory, Int>(MessageCategory.entries.size * 2)
+        val totalCounts = HashMap<MessageCategory, Int>(MessageCategory.entries.size * 2)
+        val existingKeys = HashSet<String>(allThreads.size * 2)
+        val expiredOtpKeys = ArrayList<String>()
 
-        val unreadCounts = mutableMapOf<MessageCategory, Int>()
-        val totalCounts = mutableMapOf<MessageCategory, Int>()
-        MessageCategory.entries.forEach { cat ->
-            val pool = if (cat == MessageCategory.ALL) activeThreads else activeThreads.filter { it.category == cat }
-            unreadCounts[cat] = pool.count { it.isUnread }
-            totalCounts[cat] = pool.size
+        var totalActive = 0
+        var unreadActive = 0
+
+        for (thread in allThreads) {
+            existingKeys.add(thread.threadKey)
+            if (thread.isArchived) {
+                archivedThreads.add(thread)
+            } else {
+                activeThreads.add(thread)
+                totalActive++
+                totalCounts[thread.category] = (totalCounts[thread.category] ?: 0) + 1
+                if (thread.isUnread) {
+                    unreadActive++
+                    unreadCounts[thread.category] = (unreadCounts[thread.category] ?: 0) + 1
+                }
+                if (thread.category == MessageCategory.OTPS && thread.isOtpExpired) {
+                    expiredOtpKeys.add(thread.threadKey)
+                }
+            }
         }
+        totalCounts[MessageCategory.ALL] = totalActive
+        unreadCounts[MessageCategory.ALL] = unreadActive
 
         val sourcePool = if (showingArchived) archivedThreads else activeThreads
         val categoryFiltered = if (!showingArchived && effectiveCategory != MessageCategory.ALL) {
@@ -129,17 +153,20 @@ class MessagesViewModel(
             }
         }
 
-        val existingKeys = allThreads.map { it.threadKey }.toSet()
-        val multiSelected = rawMultiSelected.intersect(existingKeys)
+        val multiSelected = if (rawMultiSelected.isEmpty()) {
+            emptySet()
+        } else {
+            rawMultiSelected.intersect(existingKeys)
+        }
 
-        val expiredOtpKeys = activeThreads
-            .filter { it.category == MessageCategory.OTPS && it.isOtpExpired }
-            .map { it.threadKey }
-
-        val txnMessages = activeThreads
-            .filter { it.category == MessageCategory.TRANSACTIONS }
-            .flatMap { it.messages }
-            .mapNotNull { it.parsedTransaction }
+        val txnMessages = if (!showingArchived && effectiveCategory == MessageCategory.TRANSACTIONS) {
+            activeThreads
+                .filter { it.category == MessageCategory.TRANSACTIONS }
+                .flatMap { it.messages }
+                .mapNotNull { it.parsedTransaction }
+        } else {
+            emptyList()
+        }
         val txnSummary = if (txnMessages.isNotEmpty()) {
             val dominantCurrency = txnMessages.groupingBy { it.currencySymbol }.eachCount()
                 .maxByOrNull { it.value }?.key ?: txnMessages.first().currencySymbol
@@ -166,13 +193,18 @@ class MessagesViewModel(
             multiSelectedKeys = multiSelected,
             contactSuggestions = contacts,
             isRefreshing = refreshing,
-            isDefaultSmsApp = isDefaultSms
+            isDefaultSmsApp = isDefaultSms,
+            isInitialLoading = initialLoading
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MessagesUiState()
-    )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = MessagesUiState(
+                dataSourceMode = if (repository.hasReadSmsPermission()) DataSourceMode.DEVICE_SMS else DataSourceMode.PERMISSION_REQUIRED,
+                isInitialLoading = repository.hasReadSmsPermission()
+            )
+        )
 
     @OptIn(FlowPreview::class)
     private fun startSmsObserver() {
@@ -182,13 +214,17 @@ class MessagesViewModel(
                 .collect {
                     val settings = repository.settingsFlow.first()
                     if (repository.hasReadSmsPermission() && !settings.samplePreviewActive) {
-                        repository.refreshSource()
+                        repository.refreshSource(force = true)
                     }
                 }
         }
     }
 
     init {
+        // Start SMS query immediately in parallel with loading initial DataStore preferences.
+        viewModelScope.launch {
+            repository.refreshSource(force = true)
+        }
         viewModelScope.launch {
             val initialSettings = repository.settingsFlow.first()
             if (!appliedInitialPrimaryCategory) {
@@ -199,7 +235,6 @@ class MessagesViewModel(
                     MessageCategory.ALL
                 }
             }
-            repository.refreshSource()
         }
         startSmsObserver()
     }
@@ -212,15 +247,19 @@ class MessagesViewModel(
     }
 
     fun refreshDefaultSmsStatus() {
-        repository.refreshDefaultSmsStatus()
+        viewModelScope.launch {
+            repository.refreshDefaultSmsStatusAsync()
+        }
     }
 
-    fun refreshInbox(showToast: Boolean = false) {
+    fun refreshInbox(showToast: Boolean = false, force: Boolean = showToast) {
         viewModelScope.launch {
-            isRefreshingFlow.value = true
-            repository.refreshSource()
-            isRefreshingFlow.value = false
-            if (showToast) emitEvent("Inbox refreshed")
+            if (showToast) isRefreshingFlow.value = true
+            repository.refreshSource(force = force)
+            if (showToast) {
+                isRefreshingFlow.value = false
+                emitEvent("Inbox refreshed")
+            }
         }
     }
 

@@ -117,22 +117,46 @@ object SmsCategorizer {
     private val TELEMARKETER_140_PATTERN = Regex("""^(?:\+?91)?140\d{7}$""")
     private val SHORTCODE_HEADER_PATTERN = Regex("""^[A-Za-z]{2}-[A-Za-z0-9]{2,12}(?:-[A-Za-z])?$|^[A-Za-z0-9\-]{3,14}$""")
     private val DIALABLE_PHONE_PATTERN = Regex("""^[0-9+*#()\-\s]{1,32}$""")
+    private val ALL_CNTRL_PATTERN = Regex("""[\p{Cntrl}]""")
     private val CONTROL_CHARS_PATTERN = Regex("""[\p{Cntrl}&&[^\n\t]]""")
 
-    fun sanitizeAddress(raw: String): String =
-        raw.replace(Regex("""[\p{Cntrl}]"""), "")
-            .trim()
-            .take(MAX_ADDRESS_LENGTH)
+    fun sanitizeAddress(raw: String): String {
+        val cleaned = if (raw.any { it.isISOControl() }) raw.replace(ALL_CNTRL_PATTERN, "") else raw
+        return cleaned.trim().take(MAX_ADDRESS_LENGTH)
+    }
 
-    fun sanitizeBody(raw: String): String =
-        raw.replace(CONTROL_CHARS_PATTERN, "")
-            .trim()
-            .take(MAX_BODY_LENGTH)
+    fun sanitizeBody(raw: String): String {
+        val cleaned = if (raw.any { it.isISOControl() && it != '\n' && it != '\t' }) {
+            raw.replace(CONTROL_CHARS_PATTERN, "")
+        } else {
+            raw
+        }
+        return cleaned.trim().take(MAX_BODY_LENGTH)
+    }
 
     fun sanitizeDialerNumber(raw: String): String? {
-        val cleaned = raw.replace(Regex("""[\p{Cntrl}]"""), "").trim()
+        val noCtrl = if (raw.any { it.isISOControl() }) raw.replace(ALL_CNTRL_PATTERN, "") else raw
+        val cleaned = noCtrl.trim()
         if (cleaned.isEmpty() || !DIALABLE_PHONE_PATTERN.matches(cleaned)) return null
         return cleaned
+    }
+
+    private fun countKeywordsUpTo(lower: String, keywords: List<String>, maxCount: Int): Int {
+        var hits = 0
+        for (i in keywords.indices) {
+            if (lower.contains(keywords[i])) {
+                hits++
+                if (hits >= maxCount) return hits
+            }
+        }
+        return hits
+    }
+
+    private fun containsAnyKeyword(lower: String, keywords: List<String>): Boolean {
+        for (i in keywords.indices) {
+            if (lower.contains(keywords[i])) return true
+        }
+        return false
     }
 
     fun categorize(address: String, body: String): CategorizationResult {
@@ -143,8 +167,10 @@ object SmsCategorizer {
         val isPromoSender = isPromotionalSender(safeAddress)
 
         // 1. OTPs
-        val hasOtpKeyword = OTP_KEYWORDS.any { lower.contains(it) }
-        val hasImplicitOtp = !hasOtpKeyword && IMPLICIT_OTP_PATTERN.containsMatchIn(safeBody)
+        val hasOtpKeyword = containsAnyKeyword(lower, OTP_KEYWORDS)
+        val hasImplicitOtp = !hasOtpKeyword &&
+            (lower.contains("code") || lower.contains("pin")) &&
+            IMPLICIT_OTP_PATTERN.containsMatchIn(safeBody)
         val otpCode = if (hasOtpKeyword || hasImplicitOtp) extractOtpCode(safeBody) else null
         if ((hasOtpKeyword && (otpCode != null || lower.contains("otp") || lower.contains("verification code"))) ||
             (hasImplicitOtp && otpCode != null)
@@ -156,13 +182,16 @@ object SmsCategorizer {
         }
 
         // 2. Promotional/Spam vs Transaction disambiguation
-        val parsedTxn = extractTransaction(safeBody, lower)
-        val hasStrictBankSignal = STRICT_BANK_INDICATORS.any { lower.contains(it) }
-        val hasTxnKeyword = TRANSACTION_KEYWORDS.any { lower.contains(it) }
-        val strongOfferHits = STRONG_OFFER_SPAM_KEYWORDS.count { lower.contains(it) }
-        val softOfferHits = SOFT_OFFER_KEYWORDS.count { lower.contains(it) }
-        val hasUrl = URL_PATTERN.containsMatchIn(safeBody)
-        val hasShortUrl = SHORT_URL_PATTERN.containsMatchIn(safeBody)
+        val parsedTxn = if (safeBody.any { it.isDigit() }) extractTransaction(safeBody, lower) else null
+        val hasStrictBankSignal = containsAnyKeyword(lower, STRICT_BANK_INDICATORS)
+        val hasTxnKeyword = hasStrictBankSignal || containsAnyKeyword(lower, TRANSACTION_KEYWORDS)
+        val hasStrongOffer = containsAnyKeyword(lower, STRONG_OFFER_SPAM_KEYWORDS)
+        val softOfferHits = countKeywordsUpTo(lower, SOFT_OFFER_KEYWORDS, 2)
+        val mightHaveLink = lower.contains("http") || lower.contains("www.") || lower.contains(".ly/") ||
+            lower.contains(".co/") || lower.contains(".gl/") || lower.contains(".me/") ||
+            lower.contains(".gy/") || lower.contains(".at/")
+        val hasShortUrl = mightHaveLink && SHORT_URL_PATTERN.containsMatchIn(safeBody)
+        val hasUrl = hasShortUrl || (mightHaveLink && URL_PATTERN.containsMatchIn(safeBody))
 
         val isPromotionalCashback = lower.contains("upto") || lower.contains("up to") ||
             lower.contains("win ") || lower.contains("get flat") ||
@@ -170,8 +199,8 @@ object SmsCategorizer {
 
         if (!isPromoSender &&
             ((hasStrictBankSignal && !isPromotionalCashback) ||
-                (hasTxnKeyword && !isPromotionalCashback && strongOfferHits == 0) ||
-                (parsedTxn != null && isBusinessSender && strongOfferHits == 0 && softOfferHits == 0 && !hasShortUrl))
+                (hasTxnKeyword && !isPromotionalCashback && !hasStrongOffer) ||
+                (parsedTxn != null && isBusinessSender && !hasStrongOffer && softOfferHits == 0 && !hasShortUrl))
         ) {
             return CategorizationResult(
                 category = MessageCategory.TRANSACTIONS,
@@ -180,9 +209,9 @@ object SmsCategorizer {
         }
 
         // 3. Offers & Promotional / Spam messages (from shortcodes OR 10-digit numbers)
-        val updateScore = UPDATE_KEYWORDS.count { lower.contains(it) }
+        val updateScore = countKeywordsUpTo(lower, UPDATE_KEYWORDS, 2)
         if (isPromoSender ||
-            strongOfferHits >= 1 ||
+            hasStrongOffer ||
             softOfferHits >= 2 ||
             (softOfferHits >= 1 && (isBusinessSender || hasUrl)) ||
             (hasShortUrl && updateScore == 0)
